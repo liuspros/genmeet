@@ -1,15 +1,45 @@
-const C = "genmeet-v4";
-self.addEventListener("install", (e) => { e.waitUntil(caches.open(C).then((c) => c.addAll(["/icon.svg", "/manifest.webmanifest"]))); self.skipWaiting(); });
-self.addEventListener("activate", (e) => { e.waitUntil(caches.keys().then((k) => Promise.all(k.filter((x) => x !== C).map((x) => caches.delete(x))))); self.clients.claim(); });
-// Only static files are cached. Pages and API calls always go straight to the network.
+// Offline support: static files cache-first, pages network-first with a saved copy as fallback.
+const V = "genmeet-v5";
+const STATIC = V + "-static";
+const PAGES = V + "-pages";
+const SHELL = ["/", "/login", "/signup", "/chat", "/me", "/courses", "/offline.html", "/icon.svg", "/icon-192.png", "/manifest.webmanifest"];
+
+self.addEventListener("install", (e) => {
+  e.waitUntil(caches.open(PAGES).then((c) => Promise.all(SHELL.map((u) => c.add(u).catch(() => {})))).then(() => self.skipWaiting()));
+});
+self.addEventListener("activate", (e) => {
+  e.waitUntil(caches.keys().then((k) => Promise.all(k.filter((x) => !x.startsWith(V)).map((x) => caches.delete(x)))).then(() => self.clients.claim()));
+});
+
+async function trim(name, max) {
+  const c = await caches.open(name);
+  const keys = await c.keys();
+  for (let i = 0; i < keys.length - max; i++) await c.delete(keys[i]);
+}
+const timeout = (p, ms) => new Promise((res, rej) => {
+  const t = setTimeout(() => rej(new Error("timeout")), ms);
+  p.then((v) => { clearTimeout(t); res(v); }, (e) => { clearTimeout(t); rej(e); });
+});
+
 self.addEventListener("fetch", (e) => {
   const r = e.request;
-  if (r.method !== "GET" || r.mode === "navigate" || new URL(r.url).origin !== location.origin || r.url.includes("/api/")) return;
-  e.respondWith(
-    fetch(r)
-      .then((res) => { if (res.ok) { const cp = res.clone(); caches.open(C).then((c) => c.put(r, cp)); } return res; })
-      .catch(() => caches.match(r).then((m) => m || Response.error()))
-  );
+  const u = new URL(r.url);
+  if (r.method !== "GET" || u.origin !== location.origin || u.pathname.startsWith("/api/")) return;
+
+  if (u.pathname.startsWith("/_next/static/") || /\.(png|svg|ico|woff2?|webmanifest|jpg|jpeg|webp)$/.test(u.pathname)) {
+    e.respondWith(caches.match(r).then((hit) => hit || fetch(r).then((res) => {
+      if (res.ok) { const cp = res.clone(); caches.open(STATIC).then((c) => c.put(r, cp)); }
+      return res;
+    })));
+    return;
+  }
+  if (r.mode === "navigate") {
+    e.respondWith(
+      timeout(fetch(r), 4000)
+        .then((res) => { if (res.ok) { const cp = res.clone(); caches.open(PAGES).then((c) => c.put(r, cp).then(() => trim(PAGES, 40))); } return res; })
+        .catch(async () => (await caches.match(r)) || (await caches.match("/offline.html")) || new Response("Offline", { status: 503 }))
+    );
+  }
 });
 
 self.addEventListener("push", (e) => {

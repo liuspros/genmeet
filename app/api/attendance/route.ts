@@ -35,6 +35,7 @@ export const POST = safe(async (req: NextRequest) => {
   const b = await req.json();
   const m = await meetingOf(l, b.meetingId);
   if (!m) return bad("Class not found.", 404);
+  if (m.provider && m.provider !== "meet") return bad("Attendance is only available for Google Meet classes.");
   const token = String(b.googleToken || "");
   if (!token) return bad("Google sign-in is required.");
   if ((await tokenEmail(token)) !== String(l.me.googleEmail || "").toLowerCase()) return bad("Sign in with the Google account linked to your profile.", 403);
@@ -42,7 +43,15 @@ export const POST = safe(async (req: NextRequest) => {
   const db = getAdminDb();
   const start = Number(m.start), end = Number(m.end), course = String(m.classCode);
   const code = String(m.link).split("?")[0].split("/").pop() || "";
-  const recs: { name: string; startTime: string }[] = (await gget(`https://meet.googleapis.com/v2/conferenceRecords?filter=${encodeURIComponent(`space.meeting_code="${code}"`)}`, token)).conferenceRecords || [];
+  let recs: { name: string; startTime: string }[] = [];
+  try {
+    recs = (await gget(`https://meet.googleapis.com/v2/conferenceRecords?filter=${encodeURIComponent(`space.meeting_code="${code}"`)}`, token)).conferenceRecords || [];
+  } catch (e) {
+    if (/ 40[34]:/.test(e instanceof Error ? e.message : "")) {
+      return bad(m.external ? "Google would not share attendance for a link made outside GenMeet. That needs the meetings.space.readonly permission." : "Google would not share this class's attendance. Allow Meet access again and retry.", 403);
+    }
+    throw e;
+  }
   const rel = recs.filter((r) => { const t = Date.parse(r.startTime); return t >= start - 3600000 && t <= end + 7200000; });
   if (!rel.length) return bad("Meet has no record of this class yet. Try again a few minutes after it ends, and make sure the class was held.", 404);
   const refStart = Math.min(...rel.map((r) => Date.parse(r.startTime)));

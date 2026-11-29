@@ -4,6 +4,7 @@ import "./globals.css";
 import Nav from "@/components/Nav";
 import Pwa from "@/components/Pwa";
 import Splash from "@/components/Splash";
+import OfflineBanner from "@/components/OfflineBanner";
 import { MetaProvider } from "@/lib/meta";
 
 const font = DM_Sans({ subsets: ["latin"], weight: ["400", "500", "700"] });
@@ -16,6 +17,6 @@ export const viewport: Viewport = { themeColor: "#FFFFFF", width: "device-width"
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en"><body className={font.className}><MetaProvider>{children}<Nav /></MetaProvider><Pwa /><Splash /></body></html>
+    <html lang="en"><body className={font.className}><MetaProvider>{children}<Nav /></MetaProvider><Pwa /><OfflineBanner /><Splash /></body></html>
   );
 }

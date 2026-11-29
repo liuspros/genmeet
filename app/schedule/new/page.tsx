@@ -26,6 +26,8 @@ export default function NewClass() {
   const [when, setWhen] = useState("");
   const [mins, setMins] = useState("60");
   const [access, setAccess] = useState("OPEN");
+  const [mode, setMode] = useState("NEW");
+  const [link, setLink] = useState("");
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
   const courses = profile?.courses ?? [];
@@ -36,11 +38,11 @@ export default function NewClass() {
   async function submit(e: FormEvent) {
     e.preventDefault(); setBusy(true); setErr("");
     try {
-      const token = await googleToken();
+      const token = mode === "OWN" ? undefined : await googleToken();
       const res = await fetch("/api/meetings", {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${await auth.currentUser?.getIdToken()}` },
-        body: JSON.stringify({ course, title, start: new Date(when).getTime(), minutes: Number(mins), access, googleToken: token }),
+        body: JSON.stringify({ course, title, start: new Date(when).getTime(), minutes: Number(mins), access, googleToken: token, link: mode === "OWN" ? link : undefined }),
       });
       if (!res.ok) throw new Error((await res.json()).error);
       router.replace("/");
@@ -61,10 +63,13 @@ export default function NewClass() {
         <select className="field" value={mins} onChange={(e) => setMins(e.target.value)}>
           <option value="30">30 min</option><option value="45">45 min</option><option value="60">60 min</option><option value="90">90 min</option><option value="120">120 min</option>
         </select></label>
-      <label><span className="label">Who can join</span><select className="field" value={access} onChange={(e) => setAccess(e.target.value)}><option value="OPEN">Anyone with the link joins directly</option><option value="TRUSTED">I admit students from a lobby</option></select></label>
-      {access === "OPEN" && <div className="note">Anyone who has the link can enter. Share it only inside your class.</div>}
+      <label><span className="label">Meeting link</span>
+        <select className="field" value={mode} onChange={(e) => setMode(e.target.value)}><option value="NEW">Create a new Google Meet link</option><option value="OWN">I already have a link</option></select></label>
+      {mode === "OWN" && <label><span className="label">Paste the link (Google Meet, Zoom or Teams)</span><input className="field" value={link} onChange={(e) => setLink(e.target.value)} placeholder="https://meet.google.com/abc-defg-hij" autoComplete="off" /></label>}
+      {mode === "NEW" && <label><span className="label">Who can join</span><select className="field" value={access} onChange={(e) => setAccess(e.target.value)}><option value="OPEN">Anyone with the link joins directly</option><option value="TRUSTED">I admit students from a lobby</option></select></label>}
+      {mode === "NEW" && access === "OPEN" && <div className="note">Anyone who has the link can enter. Share it only inside your class.</div>}
       {err && <div className="err" role="alert">{err}</div>}
-      <button className="btn blue meet" disabled={busy || !course}><span className="chipicon"><MeetIcon /></span>{busy ? "Creating…" : "Create meeting"}</button>
+      <button className="btn blue meet" disabled={busy || !course || (mode === "OWN" && !link.trim())}><span className="chipicon"><MeetIcon /></span>{busy ? "Creating…" : "Create meeting"}</button>
     </form>
   );
 }

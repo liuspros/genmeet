@@ -2,8 +2,24 @@ import { NextResponse } from "next/server";
 import { getAdminDb } from "@/lib/admin";
 import { bad, deny, lecturer, normCode, safe } from "@/lib/server";
 import { notifyClass } from "@/lib/notify";
+import { tokenEmail } from "@/lib/google";
 
-// Lecturer creates a Google Meet space with their own Google access token and saves the class.
+// Accepts a link made somewhere else: Google Meet, Zoom or Teams.
+function parseLink(raw: string): { link: string; provider: "meet" | "zoom" | "teams" } | null {
+  let u: URL;
+  try { u = new URL(raw); } catch { return null; }
+  if (u.protocol !== "https:") return null;
+  const h = u.hostname.toLowerCase();
+  if (h === "meet.google.com") {
+    if (!/^\/[a-z]{3}-[a-z]{4}-[a-z]{3}$/.test(u.pathname)) return null;
+    return { link: `https://meet.google.com${u.pathname}`, provider: "meet" };
+  }
+  if (h === "zoom.us" || h.endsWith(".zoom.us")) return { link: u.href, provider: "zoom" };
+  if (h === "teams.microsoft.com" || h === "teams.live.com") return { link: u.href, provider: "teams" };
+  return null;
+}
+
+// Lecturer schedules a class. Either GenMeet creates the Meet link, or the lecturer pastes one made elsewhere.
 export const POST = safe(async (req) => {
   const l = await lecturer(req);
   if (!l) return deny();
@@ -19,36 +35,46 @@ export const POST = safe(async (req) => {
   if (!Number.isFinite(start) || start < Date.now() - 5 * 60000) return bad("Pick a start time in the future.");
   if (start > Date.now() + 365 * 86400000) return bad("That start time is too far ahead.");
   if (![30, 45, 60, 90, 120].includes(minutes)) return bad("Choose a valid duration.");
-  if (!b.googleToken) return bad("Google sign-in is required.");
 
-  // The Google token must belong to the Gmail linked to this lecturer's profile.
-  const info = await fetch(`https://oauth2.googleapis.com/tokeninfo?access_token=${encodeURIComponent(b.googleToken)}`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
-  if (!info?.email || String(info.email).toLowerCase() !== String(l.me.googleEmail || "").toLowerCase())
-    return bad("Sign in with the Google account linked to your profile.", 403);
+  const own = String(b.link || "").trim();
+  let link = "", provider = "meet", host = "";
+  if (own) {
+    const p = parseLink(own.slice(0, 400));
+    if (!p) return bad("Paste the full meeting link, like https://meet.google.com/abc-defg-hij. Google Meet, Zoom and Teams links work.");
+    link = p.link; provider = p.provider;
+  } else {
+    if (!b.googleToken) return bad("Google sign-in is required.");
+    // The Google token must belong to the Gmail linked to this lecturer's profile.
+    host = await tokenEmail(b.googleToken);
+    if (!host || host !== String(l.me.googleEmail || "").toLowerCase()) return bad("Sign in with the Google account linked to your profile.", 403);
+  }
 
   const dup = await db.collection("meetings").where("classCode", "==", course).where("start", "==", start).where("title", "==", title).limit(1).get();
   if (!dup.empty) return NextResponse.json({ ok: true, duplicate: true });
 
-  const r = await fetch("https://meet.googleapis.com/v2/spaces", {
-    method: "POST",
-    headers: { Authorization: `Bearer ${b.googleToken}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ config: { accessType: access } }),
-  });
-  if (!r.ok) {
-    await db.collection("audit").add({ type: "meeting.create.failed", uid: l.uid, course, status: r.status, at: Date.now() });
-    return bad("Google would not create the meeting. Check that the Meet API is enabled and you allowed access.", 502);
+  if (!own) {
+    const r = await fetch("https://meet.googleapis.com/v2/spaces", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${b.googleToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ config: { accessType: access } }),
+    });
+    if (!r.ok) {
+      await db.collection("audit").add({ type: "meeting.create.failed", uid: l.uid, course, status: r.status, at: Date.now() });
+      return bad("Google would not create the meeting. Check that the Meet API is enabled and you allowed access.", 502);
+    }
+    link = (await r.json()).meetingUri;
   }
-  const space = await r.json();
+
   try {
     await db.collection("meetings").add({
-      classCode: course, title, start, end: start + minutes * 60000, link: space.meetingUri, access,
-      status: "scheduled", hostUid: l.uid, host: String(info.email), lecturerName: l.me.name, createdAt: Date.now(),
+      classCode: course, title, start, end: start + minutes * 60000, link, provider, external: !!own, access: own ? null : access,
+      status: "scheduled", hostUid: l.uid, host, lecturerName: l.me.name, createdAt: Date.now(),
     });
   } catch (e) {
-    await db.collection("audit").add({ type: "meeting.save.failed", uid: l.uid, course, link: space.meetingUri, at: Date.now() });
+    await db.collection("audit").add({ type: "meeting.save.failed", uid: l.uid, course, link, at: Date.now() });
     throw e;
   }
-  await db.collection("audit").add({ type: "meeting.create", uid: l.uid, course, at: Date.now() });
+  await db.collection("audit").add({ type: "meeting.create", uid: l.uid, course, external: !!own, at: Date.now() });
   await notifyClass(course, { title: "New class scheduled", body: title, url: "/", tag: "meeting", skipUid: l.uid }).catch((e) => console.error(e));
   return NextResponse.json({ ok: true });
 });

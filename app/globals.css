@@ -82,3 +82,4 @@ p{margin:0;color:var(--mute)}
   .nav a{flex:none;height:72px}
   .composer{bottom:24px;width:min(592px,calc(100% - 48px))}
 }
+.offline{position:fixed;top:0;left:0;right:0;z-index:90;background:#B45309;color:#fff;text-align:center;font-size:12px;padding:calc(6px + env(safe-area-inset-top)) 12px 6px}
