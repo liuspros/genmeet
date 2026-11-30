@@ -20,7 +20,12 @@ export function when(start: number, end: number, now: number) {
 }
 
 export function countdown(ms: number) {
-  const s = Math.max(0, Math.floor(ms / 1000));
-  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
-  return h >= 24 ? `${Math.floor(h / 24)}d` : `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
+  const s = Math.floor(ms / 1000);
+  if (s <= 0) return "Now";
+  if (s < 300) return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m} min`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h}h ${m % 60}m`;
+  return `${Math.floor(h / 24)}d ${h % 24}h`;
 }

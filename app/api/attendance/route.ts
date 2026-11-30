@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAdminAuth, getAdminDb } from "@/lib/admin";
 import { bad, deny, lecturer, normId, safe } from "@/lib/server";
-import { gget, tokenEmail } from "@/lib/google";
-import { Interval, judge, normName } from "@/lib/attendance";
+import { gget, recordFilter, tokenEmail } from "@/lib/google";
+import { Interval, judge, normName, RULES } from "@/lib/attendance";
 
 export const maxDuration = 60;
 
@@ -42,10 +42,10 @@ export const POST = safe(async (req: NextRequest) => {
 
   const db = getAdminDb();
   const start = Number(m.start), end = Number(m.end), course = String(m.classCode);
-  const code = String(m.link).split("?")[0].split("/").pop() || "";
+  const rules = { ...RULES, ...((await db.doc("settings/school").get()).get("attendance") || {}) };
   let recs: { name: string; startTime: string }[] = [];
   try {
-    recs = (await gget(`https://meet.googleapis.com/v2/conferenceRecords?filter=${encodeURIComponent(`space.meeting_code="${code}"`)}`, token)).conferenceRecords || [];
+    recs = (await gget(`https://meet.googleapis.com/v2/conferenceRecords?filter=${encodeURIComponent(recordFilter({ spaceName: m.spaceName, link: m.link }))}`, token)).conferenceRecords || [];
   } catch (e) {
     if (/ 40[34]:/.test(e instanceof Error ? e.message : "")) {
       return bad(m.external ? "Google would not share attendance for a link made outside GenMeet. That needs the meetings.space.readonly permission." : "Google would not share this class's attendance. Allow Meet access again and retry.", 403);
@@ -110,7 +110,7 @@ export const POST = safe(async (req: NextRequest) => {
   const existing = new Map((await db.collection("attendanceRows").where("meetingId", "==", b.meetingId).get()).docs.map((d) => [d.id, d.data()] as [string, FirebaseFirestore.DocumentData]));
   const batch = db.batch();
   for (const r of roster) {
-    const j = judge(ivByStudent.get(r.id)?.iv || [], start, end, refStart);
+    const j = judge(ivByStudent.get(r.id)?.iv || [], start, end, refStart, rules);
     const id = `${b.meetingId}__${r.id}`;
     const old = existing.get(id);
     batch.set(db.doc(`attendanceRows/${id}`), {

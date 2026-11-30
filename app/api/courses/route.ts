@@ -24,6 +24,6 @@ export const GET = safe(async (req) => {
   const u = await authed(req);
   if (!u) return bad("Please sign in again.", 401);
   const s = await getAdminDb().collection("groups").get();
-  const courses = s.docs.map((d) => ({ id: d.id, name: (d.get("name") as string) || d.id })).sort((a, b) => a.id.localeCompare(b.id));
+  const courses = s.docs.filter((d) => !d.get("archived")).map((d) => ({ id: d.id, name: (d.get("name") as string) || d.id })).sort((a, b) => a.id.localeCompare(b.id));
   return NextResponse.json({ courses });
 });

@@ -10,7 +10,7 @@ import { MeetIcon } from "@/components/Logos";
 import PushPrompt from "@/components/PushPrompt";
 import { countdown, hm, when } from "@/lib/time";
 
-type M = { id: string; classCode: string; title: string; start: number; end: number; link: string; status?: string; lecturerName?: string };
+type M = { id: string; classCode: string; title: string; start: number; end: number; link: string; status?: string; lecturerName?: string; sharedArtifacts?: { recordings?: { url: string }[]; transcripts?: { url: string }[] } };
 const TABS = ["Live", "Upcoming", "Ended", "Cancelled"] as const;
 
 export default function Home() {
@@ -23,8 +23,8 @@ export default function Home() {
   const [err, setErr] = useState("");
   const ck = (profile?.courses ?? []).join(",");
 
-  useEffect(() => { if (!loading && (!user || !profile)) router.replace("/login"); }, [loading, user, profile, router]);
-  useEffect(() => { const t = setInterval(() => setNow(Date.now()), 30000); return () => clearInterval(t); }, []);
+  useEffect(() => { if (!loading && (!user || !profile)) router.replace("/login"); else if (profile?.role === "superadmin") router.replace("/superadmin"); }, [loading, user, profile, router]);
+  useEffect(() => { const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, []);
   useEffect(() => { markClassesSeen(); }, [markClassesSeen, ms.length]);
   useEffect(() => {
     if (!ck) { setMs([]); return; }
@@ -81,6 +81,9 @@ export default function Home() {
                   : <span className="timepill">{active === "Cancelled" ? "Cancelled" : isLive || m.end <= now ? "Ended" : hm(m.start)}</span>}
               </span>
             </div>
+          {active === "Ended" && (m.sharedArtifacts?.recordings?.[0]?.url || m.sharedArtifacts?.transcripts?.[0]?.url) && (
+            <a className="btn join" href={m.sharedArtifacts?.recordings?.[0]?.url || m.sharedArtifacts?.transcripts?.[0]?.url} target="_blank" rel="noopener noreferrer">{m.sharedArtifacts?.recordings?.[0]?.url ? "Watch recording" : "Open transcript"}</a>
+          )}
           </article>
         );
       })}

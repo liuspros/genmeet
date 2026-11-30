@@ -37,7 +37,7 @@ export const POST = safe(async (req) => {
   if (![30, 45, 60, 90, 120].includes(minutes)) return bad("Choose a valid duration.");
 
   const own = String(b.link || "").trim();
-  let link = "", provider = "meet", host = "";
+  let link = "", provider = "meet", host = "", spaceName = "", note = "";
   if (own) {
     const p = parseLink(own.slice(0, 400));
     if (!p) return bad("Paste the full meeting link, like https://meet.google.com/abc-defg-hij. Google Meet, Zoom and Teams links work.");
@@ -53,22 +53,31 @@ export const POST = safe(async (req) => {
   if (!dup.empty) return NextResponse.json({ ok: true, duplicate: true });
 
   if (!own) {
-    const r = await fetch("https://meet.googleapis.com/v2/spaces", {
+    const make = (config: Record<string, unknown>) => fetch("https://meet.googleapis.com/v2/spaces", {
       method: "POST",
       headers: { Authorization: `Bearer ${b.googleToken}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ config: { accessType: access } }),
+      body: JSON.stringify({ config }),
     });
+    const cfg: Record<string, unknown> = { accessType: access };
+    if (b.record) cfg.artifactConfig = { recordingConfig: { autoRecordingGeneration: "ON" }, transcriptionConfig: { autoTranscriptionGeneration: "ON" } };
+    let r = await make(cfg);
+    if (!r.ok && b.record) { // this Google account may not support recording: retry plain
+      r = await make({ accessType: access });
+      if (r.ok) note = "Recording is not available on this Google account, so the class was created without it.";
+    }
     if (!r.ok) {
       await db.collection("audit").add({ type: "meeting.create.failed", uid: l.uid, course, status: r.status, at: Date.now() });
       return bad("Google would not create the meeting. Check that the Meet API is enabled and you allowed access.", 502);
     }
-    link = (await r.json()).meetingUri;
+    const space = await r.json();
+    link = space.meetingUri;
+    spaceName = String(space.name || "");
   }
 
   try {
     await db.collection("meetings").add({
       classCode: course, title, start, end: start + minutes * 60000, link, provider, external: !!own, access: own ? null : access,
-      status: "scheduled", hostUid: l.uid, host, lecturerName: l.me.name, createdAt: Date.now(),
+      spaceName, record: !!b.record && !note, status: "scheduled", hostUid: l.uid, host, lecturerName: l.me.name, createdAt: Date.now(),
     });
   } catch (e) {
     await db.collection("audit").add({ type: "meeting.save.failed", uid: l.uid, course, link, at: Date.now() });
@@ -76,7 +85,7 @@ export const POST = safe(async (req) => {
   }
   await db.collection("audit").add({ type: "meeting.create", uid: l.uid, course, external: !!own, at: Date.now() });
   await notifyClass(course, { title: "New class scheduled", body: title, url: "/", tag: "meeting", skipUid: l.uid }).catch((e) => console.error(e));
-  return NextResponse.json({ ok: true });
+  return NextResponse.json({ ok: true, note });
 });
 
 // Cancel a class and tell the course.

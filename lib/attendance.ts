@@ -23,7 +23,7 @@ export const minutesIn = (iv: Interval[], from: number, to: number) =>
   merge(iv).reduce((a, [s, e]) => a + Math.max(0, Math.min(e, to) - Math.max(s, from)), 0) / 60000;
 
 // Priority: absent, then partial, then late, then present.
-export function judge(iv: Interval[], schedStart: number, schedEnd: number, refStart: number) {
+export function judge(iv: Interval[], schedStart: number, schedEnd: number, refStart: number, rules = RULES) {
   if (!iv.length) return { status: "absent" as Status, minutes: 0, first: 0, last: 0 };
   const m = merge(iv);
   const first = m[0][0];
@@ -32,9 +32,9 @@ export function judge(iv: Interval[], schedStart: number, schedEnd: number, refS
   const minutes = minutesIn(m, from, schedEnd);
   const window = Math.max(1, (schedEnd - from) / 60000);
   let status: Status = "present";
-  if (minutes < RULES.absentBelowMin) status = "absent";
-  else if (minutes / window < RULES.partialBelow) status = "partial";
-  else if ((Math.max(first, from) - from) / 60000 > RULES.lateAfterMin) status = "late";
+  if (minutes < rules.absentBelowMin) status = "absent";
+  else if (minutes / window < rules.partialBelow) status = "partial";
+  else if ((Math.max(first, from) - from) / 60000 > rules.lateAfterMin) status = "late";
   return { status, minutes: Math.round(minutes), first, last };
 }
 

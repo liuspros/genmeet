@@ -23,7 +23,7 @@ export default function Me() {
     setBusy(false);
   }
   const initials = profile.name.split(" ").map((w) => w[0]).slice(0, 2).join("").toUpperCase();
-  const role = profile.role === "lecturer" ? "Lecturer" : "Student";
+  const role = profile.role === "superadmin" ? "Super admin" : profile.role === "lecturer" ? "Lecturer" : "Student";
   const rows: [string, string][] = [["Role", role]];
   if (profile.studentId) rows.push(["Student ID", profile.studentId]);
   rows.push(["Linked Gmail", profile.googleEmail || "Not linked"], ["Courses", String(profile.courses.length)]);

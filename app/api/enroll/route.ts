@@ -12,7 +12,8 @@ export const POST = safe(async (req) => {
   if (!me || me.role !== "student") return bad("Only students register for courses here.");
   const code = normCode((await req.json()).code);
   if (!code) return bad("Choose a course.");
-  if (!(await db.doc(`groups/${code}`).get()).exists) return bad("That course does not exist.", 404);
+  const grp = await db.doc(`groups/${code}`).get();
+  if (!grp.exists || grp.get("archived")) return bad("That course does not exist.", 404);
 
   const ref = db.doc(`rosters/${code}/students/${me.studentId}`);
   const snap = await ref.get();

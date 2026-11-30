@@ -27,6 +27,7 @@ export default function NewClass() {
   const [mins, setMins] = useState("60");
   const [access, setAccess] = useState("OPEN");
   const [mode, setMode] = useState("NEW");
+  const [record, setRecord] = useState(false);
   const [link, setLink] = useState("");
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
@@ -42,9 +43,11 @@ export default function NewClass() {
       const res = await fetch("/api/meetings", {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${await auth.currentUser?.getIdToken()}` },
-        body: JSON.stringify({ course, title, start: new Date(when).getTime(), minutes: Number(mins), access, googleToken: token, link: mode === "OWN" ? link : undefined }),
+        body: JSON.stringify({ course, title, start: new Date(when).getTime(), minutes: Number(mins), access, googleToken: token, link: mode === "OWN" ? link : undefined, record: mode === "NEW" ? record : false }),
       });
-      if (!res.ok) throw new Error((await res.json()).error);
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(d.error);
+      if (d.note) window.alert(d.note);
       router.replace("/");
     } catch (x) { setErr(x instanceof Error ? x.message : "Something went wrong."); }
     setBusy(false);
@@ -68,6 +71,7 @@ export default function NewClass() {
       {mode === "OWN" && <label><span className="label">Paste the link (Google Meet, Zoom or Teams)</span><input className="field" value={link} onChange={(e) => setLink(e.target.value)} placeholder="https://meet.google.com/abc-defg-hij" autoComplete="off" /></label>}
       {mode === "NEW" && <label><span className="label">Who can join</span><select className="field" value={access} onChange={(e) => setAccess(e.target.value)}><option value="OPEN">Anyone with the link joins directly</option><option value="TRUSTED">I admit students from a lobby</option></select></label>}
       {mode === "NEW" && access === "OPEN" && <div className="note">Anyone who has the link can enter. Share it only inside your class.</div>}
+      {mode === "NEW" && <label className="note" style={{ display: "flex", gap: 10, alignItems: "center" }}><input type="checkbox" checked={record} onChange={(e) => setRecord(e.target.checked)} />Record and transcribe this class (needs a Google account that supports it)</label>}
       {err && <div className="err" role="alert">{err}</div>}
       <button className="btn blue meet" disabled={busy || !course || (mode === "OWN" && !link.trim())}><span className="chipicon"><MeetIcon /></span>{busy ? "Creating…" : "Create meeting"}</button>
     </form>

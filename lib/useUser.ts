@@ -4,7 +4,7 @@ import { onAuthStateChanged, User } from "firebase/auth";
 import { doc, onSnapshot } from "firebase/firestore";
 import { auth, db } from "./firebase";
 
-export type Profile = { role: "student" | "lecturer"; name: string; studentId?: string; googleEmail?: string; courses: string[] };
+export type Profile = { role: "student" | "lecturer" | "superadmin"; name: string; studentId?: string; googleEmail?: string; courses: string[] };
 
 export function useUser() {
   const [user, setUser] = useState<User | null>(null);
