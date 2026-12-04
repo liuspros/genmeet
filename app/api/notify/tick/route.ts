@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getAdminDb } from "@/lib/admin";
 import { notifyClass, notifyUsers } from "@/lib/notify";
 import { bad, safe } from "@/lib/server";
+import { maybeCleanup } from "@/lib/cleanup";
 
 export const maxDuration = 30;
 const MIN = 60000;
@@ -58,7 +59,9 @@ async function run(req: NextRequest) {
     await notifyUsers([String(t.get("uid"))], { title: "Class is starting", body: "Test class", extra: { kind: "class-start", link: "https://meet.google.com/landing", course: "TEST" } });
     tests++;
   }
-  return NextResponse.json({ ok: true, checked: snap.size, reminders, starts, tests });
+  // Once a day: delete old slides, whiteboards and polls so storage does not grow forever.
+  const cleaned = await maybeCleanup(db).catch((e) => { console.error("cleanup", e); return null; });
+  return NextResponse.json({ ok: true, checked: snap.size, reminders, starts, tests, cleaned });
 }
 
 export const GET = safe(run);

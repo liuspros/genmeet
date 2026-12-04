@@ -19,3 +19,10 @@ New in this version (no new environment variables needed)
 - Polls: /api/live/poll   Slides: /api/live/slides (upload a page) and /api/live/slide/[set]/[n] (serve a page)
 - Slides are stored in Firestore (collection liveSlides). Polls use livePolls and livePollVotes. The server reads and writes them with the admin key, so no rules change is needed.
 - Camera choice, slide page and the poll are announced through LiveKit participant metadata and data messages.
+
+Whiteboard and clean-up (this version)
+- Whiteboard: lecturer button in the class bar. Strokes are sent as small data messages; a saved copy (/api/live/board, Firestore collection liveBoards) lets late joiners see what is already drawn.
+- Clean-up: the minute-by-minute alert job (/api/notify/tick, already pinged by cron-job.org) now also deletes old live data about once a day:
+  slide pictures after 7 days, whiteboards after 14 days, polls and votes after 60 days. Attendance is kept.
+  Change the days with SLIDES_KEEP_DAYS, BOARD_KEEP_DAYS, POLL_KEEP_DAYS. The tick response shows what was removed (field "cleaned").
+- No new Firestore index is needed.

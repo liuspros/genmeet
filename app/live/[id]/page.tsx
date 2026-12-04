@@ -4,6 +4,8 @@ import { useParams, useRouter } from "next/navigation";
 import type { Participant, Room, Track } from "livekit-client";
 import { useUser } from "@/lib/useUser";
 import { api } from "@/lib/flow";
+import Whiteboard from "@/components/Whiteboard";
+import { BoardStore, WbOp } from "@/lib/whiteboard";
 
 // ---------- small pieces ----------
 const PATH: Record<string, string> = {
@@ -15,6 +17,7 @@ const PATH: Record<string, string> = {
   hand: "M8 13V6a1.5 1.5 0 013 0v5M11 11V4.5a1.5 1.5 0 013 0V11M14 11V6.5a1.5 1.5 0 013 0v7.5c0 4-2.5 7-6.5 7-3 0-5-1.8-6.2-4.6L4 13a1.5 1.5 0 012.6-1.5L8 13",
   end: "M3 14c5-4.5 13-4.5 18 0l-2 3-4-1.8v-2.4c-2-.7-4-.7-6 0v2.4L5 17z",
   users: "M16 11a3 3 0 100-6 3 3 0 000 6zM8 12a3 3 0 100-6 3 3 0 000 6zM2 20c0-3 3-5 6-5s6 2 6 5M14 15c3 0 8 1 8 5",
+  board: "M4 20l4-1 11-11-3-3L5 16zM14 6l3 3",
   fit: "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5",
   full: "M9 4H4v5M15 4h5v5M9 20H4v-5M15 20h5v-5",
   flip: "M4 8h13l-3-3M20 16H7l3 3",
@@ -94,7 +97,7 @@ function ZoomPan({ children, enabled }: { children: ReactNode; enabled: boolean 
   );
 }
 
-type Meta = { cam?: "webcam" | "phone" | "off"; slide?: { id: string; n: number; t: number } | null };
+type Meta = { cam?: "webcam" | "phone" | "off"; slide?: { id: string; n: number; t: number } | null; board?: { n: number; t: number } | null };
 type Poll = { id: string; q: string; options: string[]; status: "open" | "closed"; counts?: number[] };
 const parseMeta = (p?: Participant): Meta => { try { return p?.metadata ? (JSON.parse(p.metadata) as Meta) : {}; } catch { return {}; } };
 
@@ -171,6 +174,10 @@ export default function LiveRoom() {
   const [pq, setPq] = useState("");
   const [popts, setPopts] = useState(["", ""]);
   const [pollBusy, setPollBusy] = useState(false);
+  // whiteboard
+  const [store] = useState(() => new BoardStore());
+  const loadedBoard = useRef(false);
+  const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [now, setNow] = useState(Date.now());
   const [liveAt, setLiveAt] = useState(0);
   const idle = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -235,6 +242,7 @@ export default function LiveRoom() {
         if (topic === "hand" && p) setHands((h) => { const n = { ...h }; if (m.up) n[p.identity] = String(m.name || "Student"); else delete n[p.identity]; return n; });
         else if (topic === "poll" && m.t === "poll") { setPoll(m.poll as Poll); if (!isHost) { if ((m.poll as Poll).status === "open") setMyVote(null); setPollUi(true); } }
         else if (topic === "poll" && m.t === "tally") setTally(m.counts as number[]);
+        else if (topic === "wb") store.apply(m as WbOp);
       } catch { /* ignore */ }
     });
     await room.connect(d.url, d.token);
@@ -252,7 +260,7 @@ export default function LiveRoom() {
     setLiveAt(isHost ? Date.now() : d.startedAt);
     setPhase("live");
     bump();
-  }, [bump, id]);
+  }, [bump, id, store]);
 
   // ---- load token. Runs once per class and signed-in person, never because of profile updates. ----
   useEffect(() => {
@@ -329,14 +337,22 @@ export default function LiveRoom() {
     if (c?.track && !c.isMuted) cam = c.track;
   }
   const slide = meta.slide || null;
+  const board = meta.board || null;
   const slideN = slide ? (host ? slide.n : (slideLocal ?? slide.n)) : 0;
-  const main = slide ? undefined : screen || cam;
+  const main = slide || board ? undefined : screen || cam;
   const people = room ? Array.from(room.remoteParticipants.values()).filter((p) => p.identity !== info?.hostUid && !p.identity.endsWith("-cam")) : [];
   const quality = room?.localParticipant.connectionQuality || "unknown";
   const canSpeak = !host && !!room?.localParticipant.permissions?.canPublish;
   const micOn = !!room?.localParticipant.isMicrophoneEnabled;
 
   useEffect(() => { setSlideLocal(null); }, [slide?.id]);
+
+  // A student who sees the board for the first time loads what was already drawn (only if nothing arrived live yet).
+  useEffect(() => {
+    if (host || !board || loadedBoard.current || !store.isEmpty()) return;
+    loadedBoard.current = true;
+    api("/api/live/board", userRef.current, { action: "get", meetingId: id }).then((r) => { if (r.board && store.isEmpty()) store.load(r.board); }).catch(() => {});
+  }, [host, !!board]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Load the next two slide pictures ahead of time so flipping feels instant.
   useEffect(() => { if (slide) for (const k of [1, 2]) if (slideN + k <= slide.t) new Image().src = slideUrl(slide.id, slideN + k); }, [slide?.id, slideN, slide?.t]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -351,6 +367,19 @@ export default function LiveRoom() {
   const sendCmd = (c: "pause" | "resume" | "restart" | "stop") =>
     roomRef.current?.localParticipant.publishData(new TextEncoder().encode(JSON.stringify({ c })), { reliable: true, topic: "cmd", destinationIdentities: [`${info?.hostUid}-cam`] }).catch(() => {});
 
+  const sendWb = useCallback((op: WbOp, reliable: boolean) => {
+    roomRef.current?.localParticipant.publishData(new TextEncoder().encode(JSON.stringify(op)), { reliable, topic: "wb" }).catch(() => {});
+  }, []);
+  // Keep a saved copy a moment after each change, for people who join late.
+  const boardChanged = useCallback(() => {
+    if (saveTimer.current) clearTimeout(saveTimer.current);
+    saveTimer.current = setTimeout(() => { api("/api/live/board", userRef.current, { meetingId: id, action: "save", board: store.snapshot() }).catch(() => {}); }, 2000);
+  }, [id, store]);
+  async function toggleBoard() {
+    if (metaRef.current.board) { await publishMeta({ board: null }); boardChanged(); return; }
+    if (sharing) await toggleShare();
+    await publishMeta({ board: { n: 1, t: store.pages.length } });
+  }
   async function toggleMic() { const n = !mic; setMic(n); await roomRef.current?.localParticipant.setMicrophoneEnabled(n); }
   async function studentMic() {
     try { await roomRef.current?.localParticipant.setMicrophoneEnabled(!micOn); bump(); }
@@ -403,7 +432,7 @@ export default function LiveRoom() {
       try { await lp.setScreenShareEnabled(n, n ? { audio: true, contentHint: "detail" } : undefined); }
       catch (e) { if (n && (e as { name?: string }).name !== "NotAllowedError") await lp.setScreenShareEnabled(true, { contentHint: "detail" }); else throw e; }
       setSharing(n);
-      if (n && slide) await publishMeta({ slide: null }); // sharing the screen replaces the slides
+      if (n && (slide || board)) await publishMeta({ slide: null, board: null }); // sharing the screen replaces the slides and the board
       setNote("");
     } catch (e) {
       setSharing(false);
@@ -443,7 +472,7 @@ export default function LiveRoom() {
       await Promise.all([worker(), worker(), worker()]);
       setPrep(null); setSlideTotal(doc.numPages); setSlidesUi(false);
       if (sharing) await toggleShare();
-      await publishMeta({ slide: { id: set, n: 1, t: doc.numPages } });
+      await publishMeta({ slide: { id: set, n: 1, t: doc.numPages }, board: null });
     } catch (e) { setPrep(null); setNote(e instanceof Error ? e.message : "Could not prepare the slides."); }
   }
   async function gotoSlide(n: number) {
@@ -452,7 +481,7 @@ export default function LiveRoom() {
   }
   const stopSlides = () => publishMeta({ slide: null });
   useEffect(() => {
-    if (!host || !slide) return;
+    if (!host || !slide || board) return;
     const k = (e: KeyboardEvent) => { if (e.key === "ArrowRight" || e.key === "PageDown") gotoSlide(slideN + 1); else if (e.key === "ArrowLeft" || e.key === "PageUp") gotoSlide(slideN - 1); };
     window.addEventListener("keydown", k); return () => window.removeEventListener("keydown", k);
   }); // eslint-disable-line react-hooks/exhaustive-deps
@@ -545,7 +574,12 @@ export default function LiveRoom() {
     <div className="lv" onMouseMove={wake} onTouchStart={wake} onClick={() => { if (!host) wake(); }}>
       <div ref={audioBox} style={{ display: "none" }} />
       <div className="lv-stage">
-        {slide ? (
+        {board ? (
+          <ZoomPan enabled={!host}>
+            <Whiteboard store={store} page={Math.max(0, board.n - 1)} editable={host} send={sendWb} onChanged={boardChanged}
+              onPageChange={(n) => publishMeta({ board: { n, t: store.pages.length } })} slideBg={slide ? slideUrl(slide.id, slide.n) : null} />
+          </ZoomPan>
+        ) : slide ? (
           <ZoomPan enabled key={`${slide.id}-${slideN}`}><img className="lv-video lv-slide" src={slideImg} alt={`Slide ${slideN}`} draggable={false} /></ZoomPan>
         ) : main ? (
           screen
@@ -557,7 +591,7 @@ export default function LiveRoom() {
             <p>{host ? (camMode === "phone" ? "Waiting for your phone camera…" : "Your camera is off") : hostHere ? `${info?.hostName} has the camera off` : "Waiting for the lecturer…"}</p>
           </div>
         )}
-        {(screen || slide) && cam && <div className="lv-pip"><TrackView key={cam.sid || "pip"} track={cam} fit="cover" mirror={host && camMode === "webcam"} /></div>}
+        {(screen || slide || board) && cam && <div className="lv-pip"><TrackView key={cam.sid || "pip"} track={cam} fit="cover" mirror={host && camMode === "webcam"} /></div>}
       </div>
 
       <div className={`lv-top${ui ? "" : " hide"}`}>
@@ -569,7 +603,7 @@ export default function LiveRoom() {
         {host && locked && <span className="lv-chip warn">Locked</span>}
       </div>
 
-      {slide && (
+      {slide && !board && (
         <div className="lv-slidebar" onClick={(e) => e.stopPropagation()}>
           <button className="lv-sb" aria-label="Previous slide" onClick={() => (host ? gotoSlide(slideN - 1) : setSlideLocal(Math.max(1, slideN - 1) === slide.n ? null : Math.max(1, slideN - 1)))}><Ic n="prev" /></button>
           <span>{slideN} / {slide.t}</span>
@@ -601,7 +635,8 @@ export default function LiveRoom() {
           <Btn icon={mic ? "mic" : "micOff"} label={mic ? "Mute" : "Unmute"} off={!mic} onClick={toggleMic} />
           <Btn icon={camMode === "off" ? "camOff" : "cam"} label={camMode === "off" ? "Camera on" : "Camera off"} off={camMode === "off"} onClick={() => switchCam(camMode === "off" ? "webcam" : "off")} />
           <Btn icon="screen" label={sharing ? "Stop sharing" : "Share screen"} on={sharing} onClick={toggleShare} />
-          <Btn icon="slides" label="Slides" on={!!slide} onClick={() => (slide ? setSlidesUi(true) : setSlidesUi(true))} />
+          <Btn icon="slides" label="Slides" on={!!slide} onClick={() => setSlidesUi(true)} />
+          <Btn icon="board" label="Whiteboard" on={!!board} onClick={toggleBoard} />
           <Btn icon="poll" label="Poll" on={openPoll} onClick={() => setPollUi(!pollUi)} />
           <Btn icon="users" label="People" on={panel} badge={Object.keys(hands).length || undefined} onClick={() => setPanel(!panel)} />
           <Btn icon="gear" label="Camera and class settings" on={settings} onClick={openSettings} />
