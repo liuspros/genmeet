@@ -21,7 +21,7 @@ export default function StartClass() {
   async function submit(e: FormEvent) {
     e.preventDefault(); setBusy(true); setErr("");
     try {
-      const d = await api("/api/live/start", user, { course, title, record });
+      const d = await api("/api/live/start", user, { course, title, record, ring: false });
       if (d.note) window.alert(d.note);
       router.replace(`/live/${d.meetingId}`);
     } catch (x) { setErr(x instanceof Error ? x.message : "Something went wrong."); setBusy(false); }

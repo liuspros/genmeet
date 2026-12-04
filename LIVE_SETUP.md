@@ -9,3 +9,7 @@
 
 Routes: /api/live/start, /api/live/token, /api/live/end, /api/live/webhook
 Web pages: /schedule/new (Start class now), /live/[id] (lecturer studio and student view)
+
+Lecturer flow on the web: Start class now creates the class quietly, the pre-join screen checks camera and mic,
+and students' phones ring only when the lecturer presses Go live (/api/live/ring).
+When everyone leaves, LiveKit closes the room and the webhook marks the class ended (event room_finished).

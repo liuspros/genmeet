@@ -20,5 +20,5 @@ export const POST = safe(async (req) => {
   if (!isHost && !courseList(me).includes(m.classCode)) return bad("You are not in this course.", 403);
   const role: LiveRole = isHost ? (asked === "camera" ? "camera" : "host") : "student";
   const t = await roomToken({ room: String(meetingId), uid: u.uid, name: String(me.name || "User"), role });
-  return NextResponse.json({ ...t, role, hostUid: String(m.hostUid), title: String(m.title || ""), record: !!m.record });
+  return NextResponse.json({ ...t, role, hostUid: String(m.hostUid), title: String(m.title || ""), record: !!m.record, hostName: String(m.lecturerName || "Lecturer"), startedAt: Number(m.liveAt || m.start) });
 });

@@ -33,6 +33,10 @@ export async function POST(req: NextRequest) {
         const claimed = await db.runTransaction(async (t) => { const s = await t.get(ref); if (s.get("egressId")) return false; t.update(ref, { egressId: "starting" }); return true; });
         if (claimed) await ref.update({ egressId: await startRecording(room) }).catch(async () => { await ref.update({ egressId: "" }); });
       }
+    } else if (ev.event === "room_finished" && room) {
+      const ref = db.doc(`meetings/${room}`);
+      const m = (await ref.get()).data();
+      if (m && m.mode === "live" && m.status !== "ended") await ref.update({ status: "ended", end: Date.now() });
     } else if (ev.event === "egress_ended" && ev.egressInfo?.roomName) {
       const r = ev.egressInfo.roomName;
       if (ev.egressInfo.fileResults?.length) {
