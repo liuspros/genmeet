@@ -19,6 +19,13 @@ const PATH: Record<string, string> = {
   full: "M9 4H4v5M15 4h5v5M9 20H4v-5M15 20h5v-5",
   flip: "M4 8h13l-3-3M20 16H7l3 3",
   close: "M6 6l12 12M18 6L6 18",
+  slides: "M4 4h16v12H4zM8 20h8M12 16v4M9 8h6M9 11h4",
+  poll: "M5 20V10M12 20V4M19 20v-7",
+  gear: "M12 15a3 3 0 100-6 3 3 0 000 6zM19 12a7 7 0 00-.1-1.2l2-1.6-2-3.4-2.4 1a7 7 0 00-2-1.2L14 3h-4l-.5 2.6a7 7 0 00-2 1.2l-2.4-1-2 3.4 2 1.6a7 7 0 000 2.4l-2 1.6 2 3.4 2.4-1a7 7 0 002 1.2L10 21h4l.5-2.6a7 7 0 002-1.2l2.4 1 2-3.4-2-1.6c.1-.4.1-.8.1-1.2z",
+  lock: "M6 11h12v9H6zM8 11V8a4 4 0 018 0v3",
+  mic2: "M12 15a3 3 0 003-3V6a3 3 0 00-6 0v6a3 3 0 003 3zM19 11a7 7 0 01-14 0M12 18v3",
+  prev: "M15 5l-7 7 7 7",
+  next: "M9 5l7 7-7 7",
 };
 function Ic({ n }: { n: string }) {
   return <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={PATH[n]} /></svg>;
@@ -87,7 +94,25 @@ function ZoomPan({ children, enabled }: { children: ReactNode; enabled: boolean 
   );
 }
 
-type Info = { url: string; token: string; role: string; hostUid: string; title: string; hostName: string; startedAt: number };
+type Meta = { cam?: "webcam" | "phone" | "off"; slide?: { id: string; n: number; t: number } | null };
+type Poll = { id: string; q: string; options: string[]; status: "open" | "closed"; counts?: number[] };
+const parseMeta = (p?: Participant): Meta => { try { return p?.metadata ? (JSON.parse(p.metadata) as Meta) : {}; } catch { return {}; } };
+
+// PDF reading runs in the lecturer's browser. It is loaded from a CDN only when slides are used.
+type PdfPage = { getViewport(o: { scale: number }): { width: number; height: number }; render(o: { canvasContext: CanvasRenderingContext2D; viewport: { width: number; height: number } }): { promise: Promise<void> } };
+type PdfLib = { getDocument(o: { data: ArrayBuffer }): { promise: Promise<{ numPages: number; getPage(n: number): Promise<PdfPage> }> }; GlobalWorkerOptions: { workerSrc: string } };
+const PDF_JS = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js";
+const PDF_WORKER = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+async function loadPdfJs(): Promise<PdfLib> {
+  const w = window as unknown as { pdfjsLib?: PdfLib };
+  if (w.pdfjsLib) return w.pdfjsLib;
+  await new Promise<void>((res, rej) => { const el = document.createElement("script"); el.src = PDF_JS; el.onload = () => res(); el.onerror = () => rej(new Error("Could not load the PDF reader. Check your internet and try again.")); document.head.appendChild(el); });
+  w.pdfjsLib!.GlobalWorkerOptions.workerSrc = PDF_WORKER;
+  return w.pdfjsLib!;
+}
+const slideUrl = (id: string, n: number) => `/api/live/slide/${id}/${n}`;
+
+type Info = { url: string; token: string; role: string; hostUid: string; title: string; hostName: string; startedAt: number; locked?: boolean };
 const camError = (e: unknown) => {
   const n = (e as { name?: string })?.name || "";
   if (n === "NotAllowedError" || n === "SecurityError") return "Camera or mic is blocked. Click the lock icon in the address bar, allow both, then try again.";
@@ -127,6 +152,25 @@ export default function LiveRoom() {
   const [ui, setUi] = useState(true);
   const [audioBlocked, setAudioBlocked] = useState(false);
   const [confirmEnd, setConfirmEnd] = useState(false);
+  const [locked, setLocked] = useState(false);
+  const [settings, setSettings] = useState(false);
+  const [camList, setCamList] = useState<MediaDeviceInfo[]>([]);
+  const [micList, setMicList] = useState<MediaDeviceInfo[]>([]);
+  const lkRef = useRef<typeof import("livekit-client") | null>(null);
+  const metaRef = useRef<Meta>({});
+  // slides
+  const [slidesUi, setSlidesUi] = useState(false);
+  const [prep, setPrep] = useState<{ done: number; total: number } | null>(null);
+  const [slideTotal, setSlideTotal] = useState(0);
+  const [slideLocal, setSlideLocal] = useState<number | null>(null);
+  // polls
+  const [poll, setPoll] = useState<Poll | null>(null);
+  const [myVote, setMyVote] = useState<number | null>(null);
+  const [pollUi, setPollUi] = useState(false);
+  const [tally, setTally] = useState<number[]>([]);
+  const [pq, setPq] = useState("");
+  const [popts, setPopts] = useState(["", ""]);
+  const [pollBusy, setPollBusy] = useState(false);
   const [now, setNow] = useState(Date.now());
   const [liveAt, setLiveAt] = useState(0);
   const idle = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -152,6 +196,7 @@ export default function LiveRoom() {
   // ---- connect to the room (once) ----
   const connect = useCallback(async (d: Info, devices?: { v?: string; a?: string }) => {
     const lk = await import("livekit-client");
+    lkRef.current = lk;
     const isHost = d.role === "host";
     const room = new lk.Room({
       adaptiveStream: true, dynacast: true,
@@ -163,17 +208,33 @@ export default function LiveRoom() {
     roomRef.current = room;
     const E = lk.RoomEvent;
     [E.TrackSubscribed, E.TrackUnsubscribed, E.TrackMuted, E.TrackUnmuted, E.LocalTrackPublished, E.LocalTrackUnpublished,
-      E.ParticipantConnected, E.ParticipantDisconnected, E.ConnectionQualityChanged, E.Reconnecting, E.Reconnected].forEach((e) => room.on(e, bump));
+      E.ParticipantConnected, E.ParticipantDisconnected, E.ConnectionQualityChanged, E.Reconnecting, E.Reconnected, E.ParticipantMetadataChanged, E.ParticipantPermissionsChanged].forEach((e) => room.on(e, bump));
+    // The Chrome "Stop sharing" bar ends the share without our button, so keep the button in step.
+    room.on(E.LocalTrackUnpublished, (pub) => { if (pub.source === lk.Track.Source.ScreenShare) setSharing(false); });
+    // A student who is allowed to speak: tell them, and lower their hand.
+    room.on(E.ParticipantPermissionsChanged, (_prev, p) => {
+      if (!isHost && p === room.localParticipant && p.permissions?.canPublish) {
+        setNote("The lecturer let you speak. Use headphones, then tap the microphone.");
+        setHandUp(false);
+        room.localParticipant.publishData(new TextEncoder().encode(JSON.stringify({ up: false, name: nameRef.current })), { reliable: true, topic: "hand" }).catch(() => {});
+      }
+    });
     // Sound: remote audio must be attached to the page or it stays silent.
     room.on(E.TrackSubscribed, (track) => { if (track.kind === "audio" && audioBox.current) audioBox.current.appendChild(track.attach()); });
     room.on(E.TrackUnsubscribed, (track) => { if (track.kind === "audio") track.detach().forEach((el) => el.remove()); });
     room.on(E.AudioPlaybackStatusChanged, () => setAudioBlocked(!room.canPlaybackAudio));
-    room.on(E.Disconnected, () => { if (roomRef.current === room) setNote("You were disconnected from the class."); });
+    room.on(E.Disconnected, (reason?: unknown) => {
+      if (roomRef.current !== room) return; // we left on purpose
+      if (isHost) { setNote("You were disconnected from the class."); return; }
+      setErr(reason === lk.DisconnectReason.PARTICIPANT_REMOVED ? "The lecturer removed you from this class." : "The class has ended.");
+      setPhase("ended");
+    });
     room.on(E.DataReceived, (payload: Uint8Array, p?: Participant, _k?: unknown, topic?: string) => {
-      if (topic !== "hand" || !p) return;
       try {
         const m = JSON.parse(new TextDecoder().decode(payload));
-        setHands((h) => { const n = { ...h }; if (m.up) n[p.identity] = String(m.name || "Student"); else delete n[p.identity]; return n; });
+        if (topic === "hand" && p) setHands((h) => { const n = { ...h }; if (m.up) n[p.identity] = String(m.name || "Student"); else delete n[p.identity]; return n; });
+        else if (topic === "poll" && m.t === "poll") { setPoll(m.poll as Poll); if (!isHost) { if ((m.poll as Poll).status === "open") setMyVote(null); setPollUi(true); } }
+        else if (topic === "poll" && m.t === "tally") setTally(m.counts as number[]);
       } catch { /* ignore */ }
     });
     await room.connect(d.url, d.token);
@@ -182,10 +243,16 @@ export default function LiveRoom() {
       try { await withTimeout(room.localParticipant.setCameraEnabled(true), 10000); }
       catch (e) { setCamMode("off"); setNote(camError(e)); }
     }
+    setLocked(!!d.locked);
+    if (isHost) { metaRef.current = { cam: "webcam", slide: null }; room.localParticipant.setMetadata(JSON.stringify(metaRef.current)).catch(() => {}); }
+    // Show the current poll to someone who joins after it started.
+    api("/api/live/poll", userRef.current, { action: "get", meetingId: id }).then((r) => {
+      if (r.poll) { setPoll(r.poll as Poll); setMyVote(typeof r.myVote === "number" ? r.myVote : null); if (!isHost && r.poll.status === "open" && typeof r.myVote !== "number") setPollUi(true); if (isHost && r.poll.counts) setTally(r.poll.counts as number[]); }
+    }).catch(() => {});
     setLiveAt(isHost ? Date.now() : d.startedAt);
     setPhase("live");
     bump();
-  }, [bump]);
+  }, [bump, id]);
 
   // ---- load token. Runs once per class and signed-in person, never because of profile updates. ----
   useEffect(() => {
@@ -243,39 +310,180 @@ export default function LiveRoom() {
     } catch (x) { setErr(x instanceof Error ? x.message : "Could not go live."); setGoing(false); setPhase("prejoin"); }
   }
 
-  // ---- what the stage shows (computed on every draw, so a new screen share appears at once) ----
+  // ---- what the stage shows (computed on every draw, so changes appear at once) ----
   const room = roomRef.current;
-  let screen: Track | undefined, cam: Track | undefined, hostHere = false;
+  let screen: Track | undefined, cam: Track | undefined, hostHere = false, phoneReady = false, meta: Meta = {};
   if (room && info) {
     const all: Participant[] = [room.localParticipant, ...Array.from(room.remoteParticipants.values())];
-    const mine = all.filter((p) => p.identity === info.hostUid || p.identity === `${info.hostUid}-cam`);
+    const hostP = all.find((p) => p.identity === info.hostUid);
+    const phoneP = all.find((p) => p.identity === `${info.hostUid}-cam`);
+    const mine = [hostP, phoneP].filter((p): p is Participant => !!p);
     hostHere = mine.length > 0;
-    for (const p of mine) { const s = p.getTrackPublication("screen_share" as never); if (s?.track && !s.isMuted && !screen) screen = s.track; }
-    const ordered = [...mine].sort((a, b) => Number(b.identity.endsWith("-cam")) - Number(a.identity.endsWith("-cam")));
-    for (const p of ordered) { const c = p.getTrackPublication("camera" as never); if (c?.track && !c.isMuted && !cam) cam = c.track; }
+    meta = host ? metaRef.current : parseMeta(hostP);
+    phoneReady = !!phoneP?.getTrackPublication("camera" as never)?.track;
+    for (const p of mine) { const sp = p.getTrackPublication("screen_share" as never); if (sp?.track && !sp.isMuted && !screen) screen = sp.track; }
+    // The lecturer's choice decides which camera students see, so switching is instant and nothing is guessed.
+    const pref = meta.cam;
+    const camFrom = pref === "phone" ? phoneP : pref === "webcam" ? hostP : pref === "off" ? undefined : (phoneP ?? hostP);
+    const c = camFrom?.getTrackPublication("camera" as never);
+    if (c?.track && !c.isMuted) cam = c.track;
   }
-  const main = screen || cam;
+  const slide = meta.slide || null;
+  const slideN = slide ? (host ? slide.n : (slideLocal ?? slide.n)) : 0;
+  const main = slide ? undefined : screen || cam;
   const people = room ? Array.from(room.remoteParticipants.values()).filter((p) => p.identity !== info?.hostUid && !p.identity.endsWith("-cam")) : [];
   const quality = room?.localParticipant.connectionQuality || "unknown";
+  const canSpeak = !host && !!room?.localParticipant.permissions?.canPublish;
+  const micOn = !!room?.localParticipant.isMicrophoneEnabled;
+
+  useEffect(() => { setSlideLocal(null); }, [slide?.id]);
+
+  // Load the next two slide pictures ahead of time so flipping feels instant.
+  useEffect(() => { if (slide) for (const k of [1, 2]) if (slideN + k <= slide.t) new Image().src = slideUrl(slide.id, slideN + k); }, [slide?.id, slideN, slide?.t]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ---- actions ----
-  async function toggleMic() { const n = !mic; setMic(n); await roomRef.current?.localParticipant.setMicrophoneEnabled(n); }
-  async function setCam(mode: "webcam" | "phone" | "off") {
-    setCamMode(mode);
-    try { await withTimeout(roomRef.current!.localParticipant.setCameraEnabled(mode === "webcam"), 10000); setNote(""); }
-    catch (e) { setCamMode("off"); setNote(camError(e)); }
+  const ctl = (action: string, identity?: string) => api("/api/live/control", userRef.current, { meetingId: id, action, identity });
+  async function publishMeta(patch: Partial<Meta>) {
+    metaRef.current = { ...metaRef.current, ...patch };
     bump();
+    await roomRef.current?.localParticipant.setMetadata(JSON.stringify(metaRef.current)).catch(() => setNote("Could not update what students see. Check your connection."));
+  }
+  const sendCmd = (c: "pause" | "resume" | "restart" | "stop") =>
+    roomRef.current?.localParticipant.publishData(new TextEncoder().encode(JSON.stringify({ c })), { reliable: true, topic: "cmd", destinationIdentities: [`${info?.hostUid}-cam`] }).catch(() => {});
+
+  async function toggleMic() { const n = !mic; setMic(n); await roomRef.current?.localParticipant.setMicrophoneEnabled(n); }
+  async function studentMic() {
+    try { await roomRef.current?.localParticipant.setMicrophoneEnabled(!micOn); bump(); }
+    catch (e) { setNote(camError(e)); }
+  }
+  // Switch camera source: the new camera is made ready first, then students are told to look at it, then the old one is stopped.
+  async function switchCam(mode: "webcam" | "phone" | "off") {
+    const lp = roomRef.current?.localParticipant; if (!lp || mode === camMode) return;
+    if (mode === "phone") {
+      if (!phoneReady) { setNote("Your phone is not connected. Open the GenMeet app, tap “Use phone as camera”, and pick this class."); return; }
+      sendCmd("resume");
+      await publishMeta({ cam: "phone" });
+      await lp.setCameraEnabled(false).catch(() => {});
+    } else if (mode === "webcam") {
+      try { await withTimeout(lp.setCameraEnabled(true), 10000); } catch (e) { setNote(camError(e)); return; }
+      await publishMeta({ cam: "webcam" });
+      sendCmd("pause");
+    } else {
+      await publishMeta({ cam: "off" });
+      await lp.setCameraEnabled(false).catch(() => {});
+      sendCmd("pause");
+    }
+    setCamMode(mode); setNote("");
+  }
+  async function restartCamera() {
+    const lp = roomRef.current?.localParticipant; if (!lp) return;
+    if (camMode === "phone") { sendCmd("restart"); setNote("Asked your phone to restart its camera."); return; }
+    setNote("Restarting your camera…");
+    try {
+      await lp.setCameraEnabled(false).catch(() => {});
+      await new Promise((r) => setTimeout(r, 500));
+      await withTimeout(lp.setCameraEnabled(true), 10000);
+      if (camMode === "off") { setCamMode("webcam"); await publishMeta({ cam: "webcam" }); }
+      setNote("");
+    } catch (e) { setNote(camError(e)); }
+    bump();
+  }
+  async function pickDevice(kind: "videoinput" | "audioinput", deviceId: string) {
+    try { await roomRef.current?.switchActiveDevice(kind, deviceId); } catch (e) { setNote(camError(e)); }
+  }
+  async function openSettings() {
+    const lk = lkRef.current;
+    if (!settings && lk) { setCamList(await lk.Room.getLocalDevices("videoinput").catch(() => [])); setMicList(await lk.Room.getLocalDevices("audioinput").catch(() => [])); }
+    setSettings(!settings);
   }
   async function toggleShare() {
     const lp = roomRef.current?.localParticipant; if (!lp) return;
-    try { const n = !sharing; await lp.setScreenShareEnabled(n, n ? { audio: true, contentHint: "detail" } : undefined); setSharing(n); }
-    catch { setSharing(false); } // the lecturer closed the picker
+    const n = !sharing;
+    try {
+      try { await lp.setScreenShareEnabled(n, n ? { audio: true, contentHint: "detail" } : undefined); }
+      catch (e) { if (n && (e as { name?: string }).name !== "NotAllowedError") await lp.setScreenShareEnabled(true, { contentHint: "detail" }); else throw e; }
+      setSharing(n);
+      if (n && slide) await publishMeta({ slide: null }); // sharing the screen replaces the slides
+      setNote("");
+    } catch (e) {
+      setSharing(false);
+      const name = (e as { name?: string }).name;
+      setNote(name === "NotAllowedError" ? "Screen sharing was cancelled or blocked. Click Share screen and choose what to share." : `Screen sharing failed: ${e instanceof Error ? e.message : "unknown error"}`);
+      console.error("screen share", e);
+    }
     bump();
   }
   async function toggleHand() {
     const n = !handUp; setHandUp(n);
     await roomRef.current?.localParticipant.publishData(new TextEncoder().encode(JSON.stringify({ up: n, name: nameRef.current || "Student" })), { reliable: true, topic: "hand" });
   }
+  async function startSlides(file: File) {
+    if (file.type !== "application/pdf" && !file.name.toLowerCase().endsWith(".pdf")) { setNote("Choose a PDF file. In PowerPoint, use Save as PDF first."); return; }
+    try {
+      const lib = await loadPdfJs();
+      const doc = await lib.getDocument({ data: await file.arrayBuffer() }).promise;
+      if (doc.numPages > 100) { setNote("Slides can have up to 100 pages. Split the PDF and try again."); return; }
+      const set = crypto.randomUUID();
+      setPrep({ done: 0, total: doc.numPages });
+      let next = 1, done = 0;
+      const worker = async () => {
+        for (;;) {
+          const n = next++; if (n > doc.numPages) return;
+          const page = await doc.getPage(n);
+          const v0 = page.getViewport({ scale: 1 });
+          const vp = page.getViewport({ scale: 1280 / v0.width });
+          const cv = document.createElement("canvas"); cv.width = Math.round(vp.width); cv.height = Math.round(vp.height);
+          const ctx = cv.getContext("2d")!; ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, cv.width, cv.height);
+          await page.render({ canvasContext: ctx, viewport: vp }).promise;
+          const data = cv.toDataURL("image/jpeg", 0.78).split(",")[1];
+          await api("/api/live/slides", userRef.current, { meetingId: id, set, n, total: doc.numPages, w: cv.width, h: cv.height, data });
+          done++; setPrep({ done, total: doc.numPages });
+        }
+      };
+      await Promise.all([worker(), worker(), worker()]);
+      setPrep(null); setSlideTotal(doc.numPages); setSlidesUi(false);
+      if (sharing) await toggleShare();
+      await publishMeta({ slide: { id: set, n: 1, t: doc.numPages } });
+    } catch (e) { setPrep(null); setNote(e instanceof Error ? e.message : "Could not prepare the slides."); }
+  }
+  async function gotoSlide(n: number) {
+    const sl = metaRef.current.slide; if (!sl) return;
+    const x = Math.max(1, Math.min(sl.t, n)); if (x !== sl.n) await publishMeta({ slide: { ...sl, n: x } });
+  }
+  const stopSlides = () => publishMeta({ slide: null });
+  useEffect(() => {
+    if (!host || !slide) return;
+    const k = (e: KeyboardEvent) => { if (e.key === "ArrowRight" || e.key === "PageDown") gotoSlide(slideN + 1); else if (e.key === "ArrowLeft" || e.key === "PageUp") gotoSlide(slideN - 1); };
+    window.addEventListener("keydown", k); return () => window.removeEventListener("keydown", k);
+  }); // eslint-disable-line react-hooks/exhaustive-deps
+
+  async function createPoll() {
+    setPollBusy(true);
+    try { const r = await api("/api/live/poll", userRef.current, { action: "create", meetingId: id, q: pq, options: popts.filter((o) => o.trim()) }); setPoll(r.poll as Poll); setTally((r.poll as Poll).counts || []); setPq(""); setPopts(["", ""]); }
+    catch (e) { setNote(e instanceof Error ? e.message : "Could not start the poll."); }
+    setPollBusy(false);
+  }
+  async function closePoll() {
+    setPollBusy(true);
+    try { const r = await api("/api/live/poll", userRef.current, { action: "close", meetingId: id }); setPoll(r.poll as Poll); setTally((r.poll as Poll).counts || []); }
+    catch (e) { setNote(e instanceof Error ? e.message : "Could not close the poll."); }
+    setPollBusy(false);
+  }
+  async function vote(choice: number) {
+    if (!poll) return;
+    try { await api("/api/live/poll", userRef.current, { action: "vote", meetingId: id, pollId: poll.id, choice }); setMyVote(choice); }
+    catch (e) { setNote(e instanceof Error ? e.message : "Could not record your vote."); }
+  }
+  async function control(action: string, identity?: string, doneNote?: string) {
+    try {
+      const r = await ctl(action, identity);
+      if (action === "lock" || action === "unlock") setLocked(!!r.locked);
+      if (action === "speak" && identity) setHands((h) => { const n = { ...h }; delete n[identity]; return n; });
+      if (doneNote) setNote(doneNote);
+      bump();
+    } catch (e) { setNote(e instanceof Error ? e.message : "That did not work. Try again."); }
+  }
+
   async function leave(end: boolean) {
     if (end) await api("/api/live/end", userRef.current, { meetingId: id }).catch(() => {});
     const r = roomRef.current; roomRef.current = null; r?.disconnect();
@@ -305,6 +513,7 @@ export default function LiveRoom() {
         <div className="lv-pre">
           <h1>Ready to go live?</h1>
           <p className="lv-sub">{info?.title}. Students are not rung until you press Go live.</p>
+          <p className="lv-hint">Using a professional camera? Switch on its USB webcam mode, or connect it through an HDMI capture card. It will appear in the camera list below.</p>
           <div className="lv-preview">
             <video ref={pvEl} autoPlay playsInline muted className="lv-video" style={{ objectFit: "cover", transform: "scaleX(-1)" }} />
             {(pvBusy || pvErr) && <div className="lv-over">{pvBusy ? <div className="lv-spin" /> : <span>{pvErr}</span>}</div>}
@@ -327,11 +536,18 @@ export default function LiveRoom() {
   }
 
   const coverMain = fitCover ?? !screen;
+  const hasMic = (p: Participant) => !!p.permissions?.canPublish;
+  const openPoll = poll?.status === "open";
+  const showPollFab = !host && !!poll && !pollUi;
+  const needsVote = !host && openPoll && myVote === null;
+  const slideImg = slide ? slideUrl(slide.id, slideN) : "";
   return (
     <div className="lv" onMouseMove={wake} onTouchStart={wake} onClick={() => { if (!host) wake(); }}>
       <div ref={audioBox} style={{ display: "none" }} />
       <div className="lv-stage">
-        {main ? (
+        {slide ? (
+          <ZoomPan enabled key={`${slide.id}-${slideN}`}><img className="lv-video lv-slide" src={slideImg} alt={`Slide ${slideN}`} draggable={false} /></ZoomPan>
+        ) : main ? (
           screen
             ? <ZoomPan enabled={!host}><TrackView key={main.sid || "main"} track={main} fit={coverMain ? "cover" : "contain"} /></ZoomPan>
             : <TrackView key={main.sid || "main"} track={main} fit={coverMain ? "cover" : "contain"} mirror={host && camMode === "webcam"} />
@@ -341,7 +557,7 @@ export default function LiveRoom() {
             <p>{host ? (camMode === "phone" ? "Waiting for your phone camera…" : "Your camera is off") : hostHere ? `${info?.hostName} has the camera off` : "Waiting for the lecturer…"}</p>
           </div>
         )}
-        {screen && cam && <div className="lv-pip"><TrackView key={cam.sid || "pip"} track={cam} fit="cover" mirror={host && camMode === "webcam"} /></div>}
+        {(screen || slide) && cam && <div className="lv-pip"><TrackView key={cam.sid || "pip"} track={cam} fit="cover" mirror={host && camMode === "webcam"} /></div>}
       </div>
 
       <div className={`lv-top${ui ? "" : " hide"}`}>
@@ -350,45 +566,137 @@ export default function LiveRoom() {
         <span className="lv-chip">{mmss(now - liveAt)}</span>
         <span className="lv-chip" title="Connection"><span className={`lv-q q-${quality}`}><i /><i /><i /></span></span>
         {host && <span className="lv-chip">{people.length} watching</span>}
+        {host && locked && <span className="lv-chip warn">Locked</span>}
       </div>
+
+      {slide && (
+        <div className="lv-slidebar" onClick={(e) => e.stopPropagation()}>
+          <button className="lv-sb" aria-label="Previous slide" onClick={() => (host ? gotoSlide(slideN - 1) : setSlideLocal(Math.max(1, slideN - 1) === slide.n ? null : Math.max(1, slideN - 1)))}><Ic n="prev" /></button>
+          <span>{slideN} / {slide.t}</span>
+          <button className="lv-sb" aria-label="Next slide" onClick={() => (host ? gotoSlide(slideN + 1) : setSlideLocal(Math.min(slide.t, slideN + 1) === slide.n ? null : Math.min(slide.t, slideN + 1)))}><Ic n="next" /></button>
+          {!host && slideLocal !== null && <button className="lv-sb wide" onClick={() => setSlideLocal(null)}>Back to lecturer</button>}
+        </div>
+      )}
 
       {(note || audioBlocked) && (
         <div className="lv-toast">
-          {audioBlocked ? <button className="lv-pill primary" onClick={() => { roomRef.current?.startAudio(); setAudioBlocked(false); }}>Tap to turn on sound</button> : <><span>{note}</span><button className="lv-x" aria-label="Dismiss" onClick={() => setNote("")}><Ic n="close" /></button></>}
+          {audioBlocked ? <button className="lv-pill primary" onClick={() => { roomRef.current?.startAudio(); setAudioBlocked(false); }}>Tap to turn on sound</button> : <><span>{note}</span>{host && /camera/i.test(note) && <button className="lv-pill small" onClick={restartCamera}>Restart camera</button>}<button className="lv-x" aria-label="Dismiss" onClick={() => setNote("")}><Ic n="close" /></button></>}
         </div>
       )}
+
+      {/* Student poll: a card that can be hidden, and a floating button that brings it back */}
+      {!host && poll && pollUi && (
+        <div className="lv-poll" onClick={(e) => e.stopPropagation()}>
+          <div className="lv-poll-h"><b>{poll.status === "open" ? "Quick poll" : "Poll results"}</b><button className="lv-x" aria-label="Hide poll" onClick={() => setPollUi(false)}><Ic n="close" /></button></div>
+          <p className="lv-poll-q">{poll.q}</p>
+          {poll.status === "open" && myVote === null && poll.options.map((o, i) => <button key={i} className="lv-opt" onClick={() => vote(i)}>{o}</button>)}
+          {poll.status === "open" && myVote !== null && <p className="lv-poll-note">Thanks, your vote is in: <b>{poll.options[myVote]}</b>. Results appear when the lecturer closes the poll.</p>}
+          {poll.status === "closed" && poll.options.map((o, i) => { const c = poll.counts || []; const tot = c.reduce((a, b) => a + b, 0) || 1; const pct = Math.round(((c[i] || 0) / tot) * 100); return <div key={i} className={`lv-res${myVote === i ? " mine" : ""}`}><i style={{ width: `${pct}%` }} /><span>{o}</span><b>{pct}%</b></div>; })}
+        </div>
+      )}
+      {showPollFab && <button className="lv-fab" onClick={(e) => { e.stopPropagation(); setPollUi(true); }} aria-label="Open poll"><Ic n="poll" />{needsVote ? "Vote" : "Poll"}{needsVote && <i className="lv-dot" />}</button>}
 
       <div className={`lv-bar${ui || host ? "" : " hide"}`} onClick={(e) => e.stopPropagation()}>
         {host ? (<>
           <Btn icon={mic ? "mic" : "micOff"} label={mic ? "Mute" : "Unmute"} off={!mic} onClick={toggleMic} />
-          <Btn icon={camMode === "off" ? "camOff" : "cam"} label="Camera" off={camMode === "off"} onClick={() => setCam(camMode === "webcam" ? "off" : "webcam")} />
+          <Btn icon={camMode === "off" ? "camOff" : "cam"} label={camMode === "off" ? "Camera on" : "Camera off"} off={camMode === "off"} onClick={() => switchCam(camMode === "off" ? "webcam" : "off")} />
           <Btn icon="screen" label={sharing ? "Stop sharing" : "Share screen"} on={sharing} onClick={toggleShare} />
-          <Btn icon="flip" label={camMode === "phone" ? "Use computer camera" : "Use phone as camera"} on={camMode === "phone"} onClick={() => setCam(camMode === "phone" ? "webcam" : "phone")} />
+          <Btn icon="slides" label="Slides" on={!!slide} onClick={() => (slide ? setSlidesUi(true) : setSlidesUi(true))} />
+          <Btn icon="poll" label="Poll" on={openPoll} onClick={() => setPollUi(!pollUi)} />
           <Btn icon="users" label="People" on={panel} badge={Object.keys(hands).length || undefined} onClick={() => setPanel(!panel)} />
+          <Btn icon="gear" label="Camera and class settings" on={settings} onClick={openSettings} />
           <Btn icon="end" label="End class" danger onClick={() => setConfirmEnd(true)} />
         </>) : (<>
+          {canSpeak && <Btn icon={micOn ? "mic" : "micOff"} label={micOn ? "Mute yourself" : "Speak"} on={micOn} onClick={studentMic} />}
           <Btn icon="hand" label={handUp ? "Lower hand" : "Raise hand"} on={handUp} onClick={toggleHand} />
-          <Btn icon="fit" label={coverMain ? "Fit to screen" : "Fill screen"} onClick={() => setFitCover(!coverMain)} />
+          {!slide && <Btn icon="fit" label={coverMain ? "Fit to screen" : "Fill screen"} onClick={() => setFitCover(!coverMain)} />}
           <Btn icon="full" label="Full screen" onClick={fullscreen} />
           <Btn icon="end" label="Leave" danger onClick={() => leave(false)} />
         </>)}
       </div>
 
+      {host && settings && (
+        <aside className="lv-pop" onClick={(e) => e.stopPropagation()}>
+          <div className="lv-side-h"><b>Camera and class</b><button className="lv-x" aria-label="Close" onClick={() => setSettings(false)}><Ic n="close" /></button></div>
+          <small>Camera students see</small>
+          <div className="lv-seg">
+            {(["webcam", "phone", "off"] as const).map((m) => <button key={m} className={camMode === m ? "on" : ""} onClick={() => switchCam(m)}>{m === "webcam" ? "This computer" : m === "phone" ? "My phone" : "Off"}</button>)}
+          </div>
+          {camMode !== "phone" && <p className="lv-note">{phoneReady ? "Your phone is connected and ready." : "To use your phone: open the GenMeet app, tap “Use phone as camera”, pick this class."}</p>}
+          <small>Camera device</small>
+          <select className="lv-sel full" onChange={(e) => pickDevice("videoinput", e.target.value)}>{camList.length ? camList.map((d) => <option key={d.deviceId} value={d.deviceId}>{d.label || "Camera"}</option>) : <option>No cameras found</option>}</select>
+          <p className="lv-note">Using a DSLR, mirrorless camera or camcorder? Switch on its USB webcam mode, or connect it through an HDMI capture card. It then appears in this list.</p>
+          <small>Microphone</small>
+          <select className="lv-sel full" onChange={(e) => pickDevice("audioinput", e.target.value)}>{micList.length ? micList.map((d) => <option key={d.deviceId} value={d.deviceId}>{d.label || "Microphone"}</option>) : <option>No microphones found</option>}</select>
+          <button className="lv-pill full" onClick={restartCamera}>Restart camera</button>
+          <button className="lv-pill full" onClick={() => control(locked ? "unlock" : "lock", undefined, locked ? "Class unlocked. Students can join." : "Class locked. No new students can join.")}>{locked ? "Unlock class" : "Lock class"}</button>
+        </aside>
+      )}
+
       {host && panel && (
         <aside className="lv-side">
           <div className="lv-side-h"><b>People ({people.length})</b><button className="lv-x" aria-label="Close" onClick={() => setPanel(false)}><Ic n="close" /></button></div>
-          {Object.keys(hands).length > 0 && <><small>Hands up</small>{Object.entries(hands).map(([k, n]) => <p key={k}>✋ {n}</p>)}</>}
-          <small>Watching</small>
-          {people.length ? people.map((p) => <p key={p.identity}>{p.name || "Student"}</p>) : <p className="mute">No one yet</p>}
-          {camMode === "phone" && <p className="lv-note">Open the GenMeet app, tap “Use phone as camera” and pick this class. {cam ? "Phone connected." : "Waiting for the phone…"}</p>}
+          {Object.keys(hands).length > 0 && <small>Hands up</small>}
+          {people.filter((p) => hands[p.identity]).map((p) => <div className="lv-person" key={p.identity}><span>✋ {p.name || "Student"}</span><button className="lv-mini primary" onClick={() => control("speak", p.identity, `${p.name || "Student"} can speak now.`)}>Let speak</button></div>)}
+          <small>Everyone</small>
+          {people.length ? people.filter((p) => !hands[p.identity]).map((p) => (
+            <div className="lv-person" key={p.identity}>
+              <span>{p.name || "Student"}{hasMic(p) ? " 🎤" : ""}</span>
+              <span className="lv-acts">
+                {hasMic(p) && <button className="lv-mini" onClick={() => control("mute", p.identity)}>Mute</button>}
+                <button className="lv-mini danger" onClick={() => { if (window.confirm(`Remove ${p.name || "this student"} from the class?`)) control("remove", p.identity, `${p.name || "Student"} was removed.`); }}>Remove</button>
+              </span>
+            </div>
+          )) : <p className="mute">No one yet</p>}
+          <button className="lv-pill full" onClick={() => control(locked ? "unlock" : "lock", undefined, locked ? "Class unlocked. Students can join." : "Class locked. No new students can join.")}><Ic n="lock" />{locked ? " Unlock class" : " Lock class"}</button>
         </aside>
+      )}
+
+      {host && slidesUi && (
+        <div className="lv-modal" onClick={() => !prep && setSlidesUi(false)}>
+          <div className="lv-dialog" onClick={(e) => e.stopPropagation()}>
+            <h3>Slides</h3>
+            {prep ? (<><p>Preparing page {Math.min(prep.done + 1, prep.total)} of {prep.total}…</p><div className="lv-meter"><i style={{ width: `${Math.round((prep.done / prep.total) * 100)}%` }} /></div></>) : slide ? (<>
+              <p>Page {slideN} of {slide.t}. Use the arrow keys or the buttons on the screen to move.</p>
+              <div className="lv-row" style={{ justifyContent: "center" }}><button className="lv-pill" onClick={() => setSlidesUi(false)}>Keep showing</button><button className="lv-pill danger" onClick={() => { stopSlides(); setSlidesUi(false); }}>Stop slides</button></div>
+            </>) : (<>
+              <p>Choose a PDF. Students get sharp pages they can zoom, using very little data. In PowerPoint, use Save as PDF first.</p>
+              <label className="lv-pill primary" style={{ display: "inline-block", cursor: "pointer" }}>Choose PDF<input type="file" accept="application/pdf,.pdf" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) startSlides(f); }} /></label>
+            </>)}
+          </div>
+        </div>
+      )}
+
+      {host && pollUi && (
+        <div className="lv-modal" onClick={() => setPollUi(false)}>
+          <div className="lv-dialog left" onClick={(e) => e.stopPropagation()}>
+            <h3>Quick poll</h3>
+            {poll && (
+              <div className="lv-pollbox">
+                <p className="lv-poll-q">{poll.q}</p>
+                {poll.options.map((o, i) => { const c = poll.status === "closed" ? poll.counts || [] : tally; const tot = c.reduce((a, b) => a + b, 0) || 1; const pct = Math.round(((c[i] || 0) / tot) * 100); return <div key={i} className="lv-res"><i style={{ width: `${pct}%` }} /><span>{o}</span><b>{c[i] || 0}</b></div>; })}
+                {openPoll ? <button className="lv-pill danger full" disabled={pollBusy} onClick={closePoll}>Close poll and show results to students</button> : <p className="lv-poll-note">Poll closed. Results were shown to students.</p>}
+              </div>
+            )}
+            {(!poll || !openPoll) && (<>
+              <p className="lv-sub">{poll ? "Start a new poll" : "Ask the class a question. It pops up on their screens."}</p>
+              <input className="lv-in" placeholder="Question" value={pq} maxLength={200} onChange={(e) => setPq(e.target.value)} />
+              {popts.map((o, i) => <input key={i} className="lv-in" placeholder={`Option ${i + 1}`} value={o} maxLength={80} onChange={(e) => setPopts(popts.map((x, j) => (j === i ? e.target.value : x)))} />)}
+              <div className="lv-row">
+                {popts.length < 5 && <button className="lv-pill" onClick={() => setPopts([...popts, ""])}>Add option</button>}
+                <button className="lv-pill primary" disabled={pollBusy || !pq.trim() || popts.filter((x) => x.trim()).length < 2} onClick={createPoll}>Send poll</button>
+              </div>
+            </>)}
+            <div className="lv-row"><button className="lv-pill ghost" onClick={() => setPollUi(false)}>Close</button></div>
+          </div>
+        </div>
       )}
 
       {confirmEnd && (
         <div className="lv-modal" onClick={() => setConfirmEnd(false)}>
           <div className="lv-dialog" onClick={(e) => e.stopPropagation()}>
             <h3>End class for everyone?</h3><p>Students will be disconnected.</p>
-            <div className="lv-row"><button className="lv-pill" onClick={() => setConfirmEnd(false)}>Keep going</button><button className="lv-pill danger" onClick={() => leave(true)}>End class</button></div>
+            <div className="lv-row" style={{ justifyContent: "center" }}><button className="lv-pill" onClick={() => setConfirmEnd(false)}>Keep going</button><button className="lv-pill danger" onClick={() => leave(true)}>End class</button></div>
           </div>
         </div>
       )}

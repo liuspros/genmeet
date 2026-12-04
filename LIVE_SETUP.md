@@ -13,3 +13,9 @@ Web pages: /schedule/new (Start class now), /live/[id] (lecturer studio and stud
 Lecturer flow on the web: Start class now creates the class quietly, the pre-join screen checks camera and mic,
 and students' phones ring only when the lecturer presses Go live (/api/live/ring).
 When everyone leaves, LiveKit closes the room and the webhook marks the class ended (event room_finished).
+
+New in this version (no new environment variables needed)
+- Class controls: /api/live/control (lock, unlock, let speak, mute, remove, allow back)
+- Polls: /api/live/poll   Slides: /api/live/slides (upload a page) and /api/live/slide/[set]/[n] (serve a page)
+- Slides are stored in Firestore (collection liveSlides). Polls use livePolls and livePollVotes. The server reads and writes them with the admin key, so no rules change is needed.
+- Camera choice, slide page and the poll are announced through LiveKit participant metadata and data messages.

@@ -18,7 +18,13 @@ export const POST = safe(async (req) => {
   if (m.status === "cancelled" || m.status === "ended" || Date.now() > Number(m.end)) return bad("This class has ended.", 410);
   const isHost = m.hostUid === u.uid;
   if (!isHost && !courseList(me).includes(m.classCode)) return bad("You are not in this course.", 403);
+  if (!isHost && Array.isArray(m.removed) && m.removed.includes(u.uid)) return bad("The lecturer removed you from this class.", 403);
+  if (!isHost && m.locked) {
+    // A locked class lets back in only the people who were already in it, so a dropped connection is not punished.
+    const was = await db.doc(`liveAttendance/${meetingId}__${u.uid}`).get();
+    if (!was.exists) return bad("This class is locked by the lecturer.", 423);
+  }
   const role: LiveRole = isHost ? (asked === "camera" ? "camera" : "host") : "student";
   const t = await roomToken({ room: String(meetingId), uid: u.uid, name: String(me.name || "User"), role });
-  return NextResponse.json({ ...t, role, hostUid: String(m.hostUid), title: String(m.title || ""), record: !!m.record, hostName: String(m.lecturerName || "Lecturer"), startedAt: Number(m.liveAt || m.start) });
+  return NextResponse.json({ ...t, role, hostUid: String(m.hostUid), title: String(m.title || ""), record: !!m.record, hostName: String(m.lecturerName || "Lecturer"), locked: !!m.locked, startedAt: Number(m.liveAt || m.start) });
 });
