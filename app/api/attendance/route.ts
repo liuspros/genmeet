@@ -35,6 +35,7 @@ export const POST = safe(async (req: NextRequest) => {
   const b = await req.json();
   const m = await meetingOf(l, b.meetingId);
   if (!m) return bad("Class not found.", 404);
+  if (m.mode === "live") return liveAttendance(l, String(b.meetingId), m);
   if (m.provider && m.provider !== "meet") return bad("Attendance is only available for Google Meet classes.");
   const token = String(b.googleToken || "");
   if (!token) return bad("Google sign-in is required.");
@@ -138,3 +139,35 @@ export const PATCH = safe(async (req: NextRequest) => {
   else return bad("Choose present, late, partial or absent.");
   return NextResponse.json({ ok: true });
 });
+
+// Attendance for GenMeet live classes: built from the join and leave times LiveKit reports (see /api/live/webhook).
+async function liveAttendance(l: L, meetingId: string, m: FirebaseFirestore.DocumentData) {
+  const db = getAdminDb();
+  const start = Number(m.start), end = Number(m.end), course = String(m.classCode);
+  const now = Date.now();
+  const rules = { ...RULES, ...((await db.doc("settings/school").get()).get("attendance") || {}) };
+  const roster = (await db.collection(`rosters/${course}/students`).get()).docs.map((d) => ({ id: d.id, name: (d.get("name") as string) || "", uid: (d.get("uid") as string) || "" }));
+  const joins = (await db.collection("liveAttendance").where("meetingId", "==", meetingId).get()).docs.map((d) => d.data());
+  const byUid = new Map<string, Interval[]>();
+  for (const j of joins) byUid.set(String(j.uid), (j.iv as { a: number; b: number }[]).map((x) => [x.a, x.b || Math.min(now, end)] as Interval));
+  const known = new Set(roster.map((r) => r.uid).filter(Boolean));
+  const unmatched: { name: string; minutes: number }[] = [];
+  for (const [uid, iv] of byUid) if (!known.has(uid)) unmatched.push({ name: "Guest " + uid.slice(0, 5), minutes: Math.round(iv.reduce((s, [x, y]) => s + (y - x), 0) / 60000) });
+  const refStart = start; // the class started the moment the lecturer tapped Start class now
+  const existing = new Map((await db.collection("attendanceRows").where("meetingId", "==", meetingId).get()).docs.map((d) => [d.id, d.data()] as [string, FirebaseFirestore.DocumentData]));
+  const batch = db.batch();
+  for (const r of roster) {
+    const iv = r.uid ? byUid.get(r.uid) || [] : [];
+    const j = judge(iv, start, end, refStart, rules);
+    const id = `${meetingId}__${r.id}`;
+    const old = existing.get(id);
+    batch.set(db.doc(`attendanceRows/${id}`), {
+      meetingId, course, studentId: r.id, name: r.name,
+      computedStatus: j.status, status: old?.override ? old.status : j.status, override: !!old?.override, note: old?.note || "",
+      minutes: j.minutes, firstJoin: j.first || null, lastLeave: j.last || null, matchedBy: iv.length ? "app" : "", updatedAt: Date.now(),
+    });
+  }
+  batch.set(db.doc(`attendance/${meetingId}`), { course, syncedAt: Date.now(), syncedBy: l.uid, conferences: 1, unmatched });
+  await batch.commit();
+  return NextResponse.json({ ok: true, conferences: 1, students: roster.length, unmatched: unmatched.length });
+}

@@ -60,7 +60,7 @@ export default function Home() {
           {next && <b className="count" aria-label={live.includes(next) ? "Live now" : "Starts in"}>{live.includes(next) ? "Live" : countdown(next.start - now)}</b>}
         </div>
       </header>
-      {lecturer && <Link className="btn blue meet" href="/schedule/new"><span className="chipicon"><MeetIcon /></span>Create meeting</Link>}
+      {lecturer && <Link className="btn blue meet" href="/schedule/new"><span className="chipicon"><MeetIcon /></span>Start class now</Link>}
       {!ck && <div className="card"><h2>Register your courses</h2><p>{lecturer ? "Create a course to start scheduling classes." : "Choose the courses you take. Your lecturer must have added your matric number."}</p><Link className="btn blue" href="/courses">{lecturer ? "Create a course" : "Register courses"}</Link></div>}
       <PushPrompt />
       <div className="tabs" role="tablist">{TABS.map((t) => <button key={t} role="tab" aria-selected={active === t} className={`tab ${active === t ? "on" : ""}`} onClick={() => setTab(t)}>{t}</button>)}</div>
@@ -77,7 +77,7 @@ export default function Home() {
               <span className="sub">{m.lecturerName || m.classCode}{m.lecturerName ? ` · ${m.classCode}` : ""}</span>
               <span style={{ display: "flex", gap: 8, alignItems: "center" }}>
                 {lecturer && active !== "Cancelled" && m.end > now && <button className="mini out" onClick={() => cancel(m)}>Cancel</button>}
-                {joinable && m.mode === "live" ? <span className="timepill">Live in the GenMeet app</span>
+                {joinable && m.mode === "live" ? <a className="btn join" href={`/live/${m.id}`}><MeetIcon size={18} />Join live</a>
                   : joinable ? <a className="btn join" href={m.link} target="_blank" rel="noopener noreferrer"><MeetIcon size={18} />Join</a>
                   : <span className="timepill">{active === "Cancelled" ? "Cancelled" : isLive || m.end <= now ? "Ended" : hm(m.start)}</span>}
               </span>

@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { getAdminDb } from "@/lib/admin";
 import { bad, deny, lecturer, normCode, safe } from "@/lib/server";
 import { notifyClass } from "@/lib/notify";
-import { liveConfigured } from "@/lib/live";
+import { liveConfigured, recordingConfigured } from "@/lib/live";
 
 // Lecturer taps "Start class now": the class is created already live and every student's phone rings.
 export const POST = safe(async (req) => {
@@ -20,7 +20,7 @@ export const POST = safe(async (req) => {
   const ref = db.collection("meetings").doc(); // this id is also the LiveKit room name
   await ref.set({
     classCode: course, title, start: now, end: now + 3 * 3600000, // the lecturer ends it sooner with End class
-    link: "", provider: "live", mode: "live", external: false, access: null, spaceName: "", record: false,
+    link: "", provider: "live", mode: "live", external: false, access: null, spaceName: "", record: !!b.record && recordingConfigured(),
     status: "scheduled", hostUid: l.uid, host: "", lecturerName: l.me.name, createdAt: now,
     // The minute-by-minute alert job must not alert a second time for this class.
     startedPush: now, remindedAt: now,
@@ -30,5 +30,5 @@ export const POST = safe(async (req) => {
     title: `${l.me.name || "Your lecturer"} is live`, body: title, url: "/", tag: `start-${ref.id}`, skipUid: l.uid,
     extra: { kind: "class-start", link: "", course, meetingId: ref.id, mode: "live" },
   }).catch((e) => { console.error(e); return 0; });
-  return NextResponse.json({ ok: true, meetingId: ref.id, rung });
+  return NextResponse.json({ ok: true, meetingId: ref.id, rung, note: b.record && !recordingConfigured() ? "Recording is not set up on the server yet, so this class will not be recorded." : "" });
 });
