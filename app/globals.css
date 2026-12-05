@@ -167,3 +167,16 @@ p{margin:0;color:var(--mute)}
 .wb-c{width:26px;height:26px;border-radius:50%;border:2px solid #ffffff40;cursor:pointer;padding:0;flex:none}.wb-c.on{border-color:#fff;box-shadow:0 0 0 2px #2a5bff}
 .wb-pg{font-size:13px;padding:0 6px;font-variant-numeric:tabular-nums}
 .lv-opt.pick{background:#fff;color:#111;font-weight:600}
+
+/* Screen-edge glow */
+.eg{position:fixed;inset:0;z-index:2147483000;pointer-events:none}
+.eg.in{animation:egin .8s cubic-bezier(.2,.8,.2,1) both}
+.eg.out{animation:egout .9s ease-in both}
+@keyframes egin{from{opacity:0;transform:scale(1.04)}to{opacity:1;transform:none}}
+@keyframes egout{from{opacity:1}to{opacity:0}}
+.eg-layer{position:absolute;inset:0;overflow:hidden;box-sizing:border-box}
+.eg-spin{position:absolute;left:50%;top:50%;width:200vmax;height:200vmax;margin:-100vmax 0 0 -100vmax;background:conic-gradient(from 0deg,#4285f4,#9b72f3,#f06a6a,#fbbc04,#34a853,#4285f4);animation:egspin 3.2s linear infinite;will-change:transform}
+@keyframes egspin{to{transform:rotate(360deg)}}
+.eg-ring{padding:3px;-webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);mask-composite:exclude}
+.eg-soft{opacity:.5;-webkit-mask:linear-gradient(to bottom,#000,transparent) top/100% 90px no-repeat,linear-gradient(to top,#000,transparent) bottom/100% 90px no-repeat,linear-gradient(to right,#000,transparent) left/90px 100% no-repeat,linear-gradient(to left,#000,transparent) right/90px 100% no-repeat;mask:linear-gradient(to bottom,#000,transparent) top/100% 90px no-repeat,linear-gradient(to top,#000,transparent) bottom/100% 90px no-repeat,linear-gradient(to right,#000,transparent) left/90px 100% no-repeat,linear-gradient(to left,#000,transparent) right/90px 100% no-repeat}
+@media (prefers-reduced-motion:reduce){.eg-spin{animation:none}.eg.in{animation-duration:.01s}}

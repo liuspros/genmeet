@@ -5,6 +5,7 @@ import type { Participant, RemoteTrackPublication, Room, Track } from "livekit-c
 import { useUser } from "@/lib/useUser";
 import { api } from "@/lib/flow";
 import Whiteboard from "@/components/Whiteboard";
+import { glow } from "@/lib/glow";
 import { BoardStore, WbOp } from "@/lib/whiteboard";
 
 // ---------- small pieces ----------
@@ -207,6 +208,8 @@ export default function LiveRoom() {
 
   useEffect(() => { if (!loading && (!user || !profile)) router.replace("/login"); }, [loading, user, profile, router]);
   useEffect(() => { const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, []);
+  // The screen-edge glow stays on while someone is joining (or the lecturer is going live), and fades once they are in.
+  useEffect(() => { if (phase === "loading" || (going && phase !== "live")) glow.hold("join"); return () => glow.release("join"); }, [phase, going]);
   useEffect(() => { try { const q = localStorage.getItem("gm_quality") as Q | null; if (q && ["auto", "data", "standard", "hd", "audio"].includes(q)) { setQuality(q); qualityRef.current = q; } } catch { /* storage can be blocked */ } }, []);
 
   // ---- connect to the room (once) ----
