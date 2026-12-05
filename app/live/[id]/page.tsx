@@ -1,7 +1,7 @@
 "use client";
 import { ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
-import type { Participant, Room, Track } from "livekit-client";
+import type { Participant, RemoteTrackPublication, Room, Track } from "livekit-client";
 import { useUser } from "@/lib/useUser";
 import { api } from "@/lib/flow";
 import Whiteboard from "@/components/Whiteboard";
@@ -17,6 +17,7 @@ const PATH: Record<string, string> = {
   hand: "M8 13V6a1.5 1.5 0 013 0v5M11 11V4.5a1.5 1.5 0 013 0V11M14 11V6.5a1.5 1.5 0 013 0v7.5c0 4-2.5 7-6.5 7-3 0-5-1.8-6.2-4.6L4 13a1.5 1.5 0 012.6-1.5L8 13",
   end: "M3 14c5-4.5 13-4.5 18 0l-2 3-4-1.8v-2.4c-2-.7-4-.7-6 0v2.4L5 17z",
   users: "M16 11a3 3 0 100-6 3 3 0 000 6zM8 12a3 3 0 100-6 3 3 0 000 6zM2 20c0-3 3-5 6-5s6 2 6 5M14 15c3 0 8 1 8 5",
+  quality: "M4 6h16M4 12h16M4 18h16M8 4v4M16 10v4M10 16v4",
   board: "M4 20l4-1 11-11-3-3L5 16zM14 6l3 3",
   fit: "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5",
   full: "M9 4H4v5M15 4h5v5M9 20H4v-5M15 20h5v-5",
@@ -97,7 +98,8 @@ function ZoomPan({ children, enabled }: { children: ReactNode; enabled: boolean 
   );
 }
 
-type Meta = { cam?: "webcam" | "phone" | "off"; slide?: { id: string; n: number; t: number } | null; board?: { n: number; t: number } | null };
+type Meta = { cam?: "webcam" | "phone" | "off"; slide?: { id: string; n: number; t: number } | null; board?: { n: number; t: number } | null; q?: "std" | "hd" };
+type Q = "auto" | "data" | "standard" | "hd" | "audio";
 type Poll = { id: string; q: string; options: string[]; status: "open" | "closed"; counts?: number[] };
 const parseMeta = (p?: Participant): Meta => { try { return p?.metadata ? (JSON.parse(p.metadata) as Meta) : {}; } catch { return {}; } };
 
@@ -194,23 +196,38 @@ export default function LiveRoom() {
   const pvStream = useRef<MediaStream | null>(null);
   const pvCtx = useRef<AudioContext | null>(null);
   const [going, setGoing] = useState(false);
+  // video quality: the lecturer sets the top quality for the class; each student chooses what to receive
+  const [ceiling, setCeiling] = useState<"std" | "hd">("std");
+  const [quality, setQuality] = useState<Q>("auto");
+  const qualityRef = useRef<Q>("auto");
+  const [qOpen, setQOpen] = useState(false);
+  const applyQ = useRef<() => void>(() => {});
 
   const host = info?.role === "host";
 
   useEffect(() => { if (!loading && (!user || !profile)) router.replace("/login"); }, [loading, user, profile, router]);
   useEffect(() => { const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, []);
+  useEffect(() => { try { const q = localStorage.getItem("gm_quality") as Q | null; if (q && ["auto", "data", "standard", "hd", "audio"].includes(q)) { setQuality(q); qualityRef.current = q; } } catch { /* storage can be blocked */ } }, []);
 
   // ---- connect to the room (once) ----
-  const connect = useCallback(async (d: Info, devices?: { v?: string; a?: string }) => {
+  const connect = useCallback(async (d: Info, devices?: { v?: string; a?: string; q?: "std" | "hd" }) => {
     const lk = await import("livekit-client");
     lkRef.current = lk;
     const isHost = d.role === "host";
+    const hd = devices?.q === "hd";
     const room = new lk.Room({
       adaptiveStream: true, dynacast: true,
-      videoCaptureDefaults: { resolution: lk.VideoPresets.h540.resolution, ...(devices?.v ? { deviceId: devices.v } : {}) },
+      videoCaptureDefaults: { resolution: (hd ? lk.VideoPresets.h720 : lk.VideoPresets.h540).resolution, ...(devices?.v ? { deviceId: devices.v } : {}) },
       audioCaptureDefaults: { echoCancellation: true, noiseSuppression: true, ...(devices?.a ? { deviceId: devices.a } : {}) },
-      // One quality layer: lighter on the lecturer's computer and on students' data. Screen share is sharp, because notes do not move fast.
-      publishDefaults: { simulcast: false, videoEncoding: { maxBitrate: 800_000, maxFramerate: 24 }, screenShareEncoding: lk.ScreenSharePresets.h1080fps15.encoding },
+      // Several qualities are sent at once so each student can pick one. A quality nobody is watching is paused (dynacast).
+      // Standard: camera up to 540p, screen up to 720p. HD: camera up to 720p, screen up to 1080p.
+      publishDefaults: {
+        simulcast: true,
+        videoEncoding: (hd ? lk.VideoPresets.h720 : lk.VideoPresets.h540).encoding,
+        videoSimulcastLayers: hd ? [lk.VideoPresets.h216, lk.VideoPresets.h540] : [lk.VideoPresets.h216, lk.VideoPresets.h360],
+        screenShareEncoding: (hd ? lk.ScreenSharePresets.h1080fps15 : lk.ScreenSharePresets.h720fps15).encoding,
+        screenShareSimulcastLayers: hd ? [lk.ScreenSharePresets.h360fps3, lk.ScreenSharePresets.h720fps5] : [lk.ScreenSharePresets.h360fps3],
+      },
     });
     roomRef.current = room;
     const E = lk.RoomEvent;
@@ -227,7 +244,8 @@ export default function LiveRoom() {
       }
     });
     // Sound: remote audio must be attached to the page or it stays silent.
-    room.on(E.TrackSubscribed, (track) => { if (track.kind === "audio" && audioBox.current) audioBox.current.appendChild(track.attach()); });
+    room.on(E.TrackSubscribed, (track) => { if (track.kind === "audio" && audioBox.current) audioBox.current.appendChild(track.attach()); applyQ.current(); });
+    room.on(E.TrackPublished, () => applyQ.current());
     room.on(E.TrackUnsubscribed, (track) => { if (track.kind === "audio") track.detach().forEach((el) => el.remove()); });
     room.on(E.AudioPlaybackStatusChanged, () => setAudioBlocked(!room.canPlaybackAudio));
     room.on(E.Disconnected, (reason?: unknown) => {
@@ -252,13 +270,14 @@ export default function LiveRoom() {
       catch (e) { setCamMode("off"); setNote(camError(e)); }
     }
     setLocked(!!d.locked);
-    if (isHost) { metaRef.current = { cam: "webcam", slide: null }; room.localParticipant.setMetadata(JSON.stringify(metaRef.current)).catch(() => {}); }
+    if (isHost) { metaRef.current = { cam: "webcam", slide: null, q: hd ? "hd" : "std" }; room.localParticipant.setMetadata(JSON.stringify(metaRef.current)).catch(() => {}); }
     // Show the current poll to someone who joins after it started.
     api("/api/live/poll", userRef.current, { action: "get", meetingId: id }).then((r) => {
       if (r.poll) { setPoll(r.poll as Poll); setMyVote(typeof r.myVote === "number" ? r.myVote : null); if (!isHost && r.poll.status === "open" && typeof r.myVote !== "number") setPollUi(true); if (isHost && r.poll.counts) setTally(r.poll.counts as number[]); }
     }).catch(() => {});
     setLiveAt(isHost ? Date.now() : d.startedAt);
     setPhase("live");
+    applyQ.current();
     bump();
   }, [bump, id, store]);
 
@@ -312,9 +331,9 @@ export default function LiveRoom() {
     await new Promise((r) => setTimeout(r, 350)); // let the camera be released before publishing
     try {
       if (!withCamera) setCamMode("off");
-      await connect(d, { v: vId || undefined, a: aId || undefined });
+      await connect(d, { v: vId || undefined, a: aId || undefined, q: ceiling });
       if (!withCamera) await roomRef.current?.localParticipant.setCameraEnabled(false);
-      api("/api/live/ring", userRef.current, { meetingId: id }).catch(() => {}); // students' phones ring now
+      api("/api/live/ring", userRef.current, { meetingId: id, quality: ceiling }).catch(() => {}); // students' phones ring now
     } catch (x) { setErr(x instanceof Error ? x.message : "Could not go live."); setGoing(false); setPhase("prejoin"); }
   }
 
@@ -336,12 +355,14 @@ export default function LiveRoom() {
     const c = camFrom?.getTrackPublication("camera" as never);
     if (c?.track && !c.isMuted) cam = c.track;
   }
+  if (!host && quality === "audio") { screen = undefined; cam = undefined; }
+  const hdAllowed = meta.q === "hd";
   const slide = meta.slide || null;
   const board = meta.board || null;
   const slideN = slide ? (host ? slide.n : (slideLocal ?? slide.n)) : 0;
   const main = slide || board ? undefined : screen || cam;
   const people = room ? Array.from(room.remoteParticipants.values()).filter((p) => p.identity !== info?.hostUid && !p.identity.endsWith("-cam")) : [];
-  const quality = room?.localParticipant.connectionQuality || "unknown";
+  const netQ = room?.localParticipant.connectionQuality || "unknown";
   const canSpeak = !host && !!room?.localParticipant.permissions?.canPublish;
   const micOn = !!room?.localParticipant.isMicrophoneEnabled;
 
@@ -367,6 +388,30 @@ export default function LiveRoom() {
   const sendCmd = (c: "pause" | "resume" | "restart" | "stop") =>
     roomRef.current?.localParticipant.publishData(new TextEncoder().encode(JSON.stringify({ c })), { reliable: true, topic: "cmd", destinationIdentities: [`${info?.hostUid}-cam`] }).catch(() => {});
 
+  function applyQuality() {
+    const room = roomRef.current, lk = lkRef.current;
+    if (!room || !lk || host) return;
+    const q = qualityRef.current;
+    const hd = parseMeta(room.remoteParticipants.get(info?.hostUid || "")).q === "hd";
+    const target = q === "data" ? lk.VideoQuality.LOW : q === "standard" ? (hd ? lk.VideoQuality.MEDIUM : lk.VideoQuality.HIGH) : q === "hd" ? lk.VideoQuality.HIGH : undefined;
+    const dpr = window.devicePixelRatio || 1;
+    for (const p of room.remoteParticipants.values()) {
+      for (const pub of p.trackPublications.values()) {
+        if (pub.kind !== lk.Track.Kind.Video) continue;
+        const rp = pub as RemoteTrackPublication;
+        if (q === "audio") { rp.setSubscribed(false); continue; }
+        rp.setSubscribed(true);
+        if (target === undefined) rp.setVideoDimensions({ width: Math.round(window.innerWidth * dpr), height: Math.round(window.innerHeight * dpr) }); // Auto
+        else rp.setVideoQuality(target);
+      }
+    }
+  }
+  applyQ.current = applyQuality;
+  function chooseQuality(q: Q) {
+    setQuality(q); qualityRef.current = q; setQOpen(false);
+    try { localStorage.setItem("gm_quality", q); } catch { /* storage can be blocked */ }
+    applyQuality(); bump();
+  }
   const sendWb = useCallback((op: WbOp, reliable: boolean) => {
     roomRef.current?.localParticipant.publishData(new TextEncoder().encode(JSON.stringify(op)), { reliable, topic: "wb" }).catch(() => {});
   }, []);
@@ -429,8 +474,9 @@ export default function LiveRoom() {
     const lp = roomRef.current?.localParticipant; if (!lp) return;
     const n = !sharing;
     try {
-      try { await lp.setScreenShareEnabled(n, n ? { audio: true, contentHint: "detail" } : undefined); }
-      catch (e) { if (n && (e as { name?: string }).name !== "NotAllowedError") await lp.setScreenShareEnabled(true, { contentHint: "detail" }); else throw e; }
+      const res = (ceiling === "hd" ? lkRef.current?.ScreenSharePresets.h1080fps15 : lkRef.current?.ScreenSharePresets.h720fps15)?.resolution;
+      try { await lp.setScreenShareEnabled(n, n ? { audio: true, contentHint: "detail", resolution: res } : undefined); }
+      catch (e) { if (n && (e as { name?: string }).name !== "NotAllowedError") await lp.setScreenShareEnabled(true, { contentHint: "detail", resolution: res }); else throw e; }
       setSharing(n);
       if (n && (slide || board)) await publishMeta({ slide: null, board: null }); // sharing the screen replaces the slides and the board
       setNote("");
@@ -542,6 +588,8 @@ export default function LiveRoom() {
         <div className="lv-pre">
           <h1>Ready to go live?</h1>
           <p className="lv-sub">{info?.title}. Students are not rung until you press Go live.</p>
+          <div className="lv-seg"><button className={ceiling === "std" ? "on" : ""} onClick={() => setCeiling("std")}>Standard quality</button><button className={ceiling === "hd" ? "on" : ""} onClick={() => setCeiling("hd")}>HD quality</button></div>
+          <p className="lv-hint">HD needs a stronger internet upload on your side. Students can still choose a smaller picture.</p>
           <p className="lv-hint">Using a professional camera? Switch on its USB webcam mode, or connect it through an HDMI capture card. It will appear in the camera list below.</p>
           <div className="lv-preview">
             <video ref={pvEl} autoPlay playsInline muted className="lv-video" style={{ objectFit: "cover", transform: "scaleX(-1)" }} />
@@ -588,7 +636,7 @@ export default function LiveRoom() {
         ) : (
           <div className="lv-tile">
             <div className="lv-avatar">{initials(info?.hostName || "L")}</div>
-            <p>{host ? (camMode === "phone" ? "Waiting for your phone camera…" : "Your camera is off") : hostHere ? `${info?.hostName} has the camera off` : "Waiting for the lecturer…"}</p>
+            <p>{host ? (camMode === "phone" ? "Waiting for your phone camera…" : "Your camera is off") : quality === "audio" ? "Audio only. Video is off." : hostHere ? `${info?.hostName} has the camera off` : "Waiting for the lecturer…"}</p>
           </div>
         )}
         {(screen || slide || board) && cam && <div className="lv-pip"><TrackView key={cam.sid || "pip"} track={cam} fit="cover" mirror={host && camMode === "webcam"} /></div>}
@@ -598,7 +646,7 @@ export default function LiveRoom() {
         <span className="lv-live"><i />LIVE</span>
         <b className="lv-title">{info?.title}</b>
         <span className="lv-chip">{mmss(now - liveAt)}</span>
-        <span className="lv-chip" title="Connection"><span className={`lv-q q-${quality}`}><i /><i /><i /></span></span>
+        <span className="lv-chip" title="Connection"><span className={`lv-q q-${netQ}`}><i /><i /><i /></span></span>
         {host && <span className="lv-chip">{people.length} watching</span>}
         {host && locked && <span className="lv-chip warn">Locked</span>}
       </div>
@@ -645,14 +693,27 @@ export default function LiveRoom() {
           {canSpeak && <Btn icon={micOn ? "mic" : "micOff"} label={micOn ? "Mute yourself" : "Speak"} on={micOn} onClick={studentMic} />}
           <Btn icon="hand" label={handUp ? "Lower hand" : "Raise hand"} on={handUp} onClick={toggleHand} />
           {!slide && <Btn icon="fit" label={coverMain ? "Fit to screen" : "Fill screen"} onClick={() => setFitCover(!coverMain)} />}
+          <Btn icon="quality" label="Video quality" on={qOpen} onClick={() => setQOpen(!qOpen)} />
           <Btn icon="full" label="Full screen" onClick={fullscreen} />
           <Btn icon="end" label="Leave" danger onClick={() => leave(false)} />
         </>)}
       </div>
 
+      {!host && qOpen && (
+        <aside className="lv-pop" onClick={(e) => e.stopPropagation()}>
+          <div className="lv-side-h"><b>Video quality</b><button className="lv-x" aria-label="Close" onClick={() => setQOpen(false)}><Ic n="close" /></button></div>
+          {([["auto", "Auto"], ["data", "Data saver"], ["standard", "Standard"], ...(hdAllowed ? [["hd", "HD"]] : []), ["audio", "Audio only"]] as [Q, string][]).map(([k, label]) => (
+            <button key={k} className={`lv-opt${quality === k || (k === "standard" && quality === "hd" && !hdAllowed) ? " pick" : ""}`} onClick={() => chooseQuality(k)}>{label}{quality === k ? "  ✓" : ""}</button>
+          ))}
+          {quality === "auto" && <p className="lv-note">Auto picks the best picture your connection can handle.</p>}
+          {quality === "hd" && <p className="lv-note">HD can stutter if your connection is weak.</p>}
+        </aside>
+      )}
+
       {host && settings && (
         <aside className="lv-pop" onClick={(e) => e.stopPropagation()}>
           <div className="lv-side-h"><b>Camera and class</b><button className="lv-x" aria-label="Close" onClick={() => setSettings(false)}><Ic n="close" /></button></div>
+          <p className="lv-note">Top quality for this class: {ceiling === "hd" ? "HD" : "Standard"}. Students choose their own quality.</p>
           <small>Camera students see</small>
           <div className="lv-seg">
             {(["webcam", "phone", "off"] as const).map((m) => <button key={m} className={camMode === m ? "on" : ""} onClick={() => switchCam(m)}>{m === "webcam" ? "This computer" : m === "phone" ? "My phone" : "Off"}</button>)}

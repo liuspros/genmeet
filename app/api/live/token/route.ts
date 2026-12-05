@@ -26,5 +26,5 @@ export const POST = safe(async (req) => {
   }
   const role: LiveRole = isHost ? (asked === "camera" ? "camera" : "host") : "student";
   const t = await roomToken({ room: String(meetingId), uid: u.uid, name: String(me.name || "User"), role });
-  return NextResponse.json({ ...t, role, hostUid: String(m.hostUid), title: String(m.title || ""), record: !!m.record, hostName: String(m.lecturerName || "Lecturer"), locked: !!m.locked, startedAt: Number(m.liveAt || m.start) });
+  return NextResponse.json({ ...t, role, hostUid: String(m.hostUid), title: String(m.title || ""), record: !!m.record, hostName: String(m.lecturerName || "Lecturer"), locked: !!m.locked, quality: m.quality === "hd" ? "hd" : "std", startedAt: Number(m.liveAt || m.start) });
 });

@@ -26,3 +26,9 @@ Whiteboard and clean-up (this version)
   slide pictures after 7 days, whiteboards after 14 days, polls and votes after 60 days. Attendance is kept.
   Change the days with SLIDES_KEEP_DAYS, BOARD_KEEP_DAYS, POLL_KEEP_DAYS. The tick response shows what was removed (field "cleaned").
 - No new Firestore index is needed.
+
+Video quality (this version)
+- The lecturer picks the class's top quality on the pre-join screen: Standard (camera up to 540p, screen up to 720p) or HD (camera up to 720p, screen up to 1080p). It is fixed once the class is live.
+- Several qualities are sent at once (simulcast). A quality nobody is watching is paused automatically.
+- Each student chooses: Auto, Data saver, Standard, HD (only when the class is HD) or Audio only. The choice is remembered on that device.
+- The ceiling is saved on the meeting (field quality) when the lecturer goes live, and returned by /api/live/token so the phone camera follows it.

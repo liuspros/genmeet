@@ -166,3 +166,4 @@ p{margin:0;color:var(--mute)}
 .wb-t.sz{display:flex;align-items:center;justify-content:center;width:34px;padding:8px 0}.wb-t.sz i{display:block;border-radius:50%;background:currentColor}
 .wb-c{width:26px;height:26px;border-radius:50%;border:2px solid #ffffff40;cursor:pointer;padding:0;flex:none}.wb-c.on{border-color:#fff;box-shadow:0 0 0 2px #2a5bff}
 .wb-pg{font-size:13px;padding:0 6px;font-variant-numeric:tabular-nums}
+.lv-opt.pick{background:#fff;color:#111;font-weight:600}
