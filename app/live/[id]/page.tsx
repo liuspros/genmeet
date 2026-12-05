@@ -5,7 +5,6 @@ import type { Participant, RemoteTrackPublication, Room, Track } from "livekit-c
 import { useUser } from "@/lib/useUser";
 import { api } from "@/lib/flow";
 import Whiteboard from "@/components/Whiteboard";
-import { glow } from "@/lib/glow";
 import { BoardStore, WbOp } from "@/lib/whiteboard";
 
 // ---------- small pieces ----------
@@ -124,7 +123,7 @@ const camError = (e: unknown) => {
   if (n === "NotAllowedError" || n === "SecurityError") return "Camera or mic is blocked. Click the lock icon in the address bar, allow both, then try again.";
   if (n === "NotReadableError") return "Another app or browser tab is using your camera. Close it, then try again.";
   if (n === "NotFoundError") return "No camera or microphone was found on this device.";
-  if (e instanceof Error && e.message === "timeout") return "The camera took too long to start. Close other apps that use the camera, then try again.";
+  if (e instanceof Error && e.message === "timeout") return "The camera is not responding. Close other tabs and apps that use the camera (Zoom, Teams, OBS, Meet), then press Try again. If it keeps happening, restart your browser or unplug and replug the camera.";
   return "Could not start the camera. Try again.";
 };
 
@@ -197,6 +196,9 @@ export default function LiveRoom() {
   const pvStream = useRef<MediaStream | null>(null);
   const pvCtx = useRef<AudioContext | null>(null);
   const [going, setGoing] = useState(false);
+  const [pvWait, setPvWait] = useState("");
+  const pvSeq = useRef(0);
+  const pvTick = useRef<ReturnType<typeof setInterval> | null>(null);
   // video quality: the lecturer sets the top quality for the class; each student chooses what to receive
   const [ceiling, setCeiling] = useState<"std" | "hd">("std");
   const [quality, setQuality] = useState<Q>("auto");
@@ -208,8 +210,6 @@ export default function LiveRoom() {
 
   useEffect(() => { if (!loading && (!user || !profile)) router.replace("/login"); }, [loading, user, profile, router]);
   useEffect(() => { const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, []);
-  // The screen-edge glow stays on while someone is joining (or the lecturer is going live), and fades once they are in.
-  useEffect(() => { if (phase === "loading" || (going && phase !== "live")) glow.hold("join"); return () => glow.release("join"); }, [phase, going]);
   useEffect(() => { try { const q = localStorage.getItem("gm_quality") as Q | null; if (q && ["auto", "data", "standard", "hd", "audio"].includes(q)) { setQuality(q); qualityRef.current = q; } } catch { /* storage can be blocked */ } }, []);
 
   // ---- connect to the room (once) ----
@@ -304,28 +304,51 @@ export default function LiveRoom() {
   const stopPreview = useCallback(() => {
     pvStream.current?.getTracks().forEach((t) => t.stop()); pvStream.current = null;
     pvCtx.current?.close().catch(() => {}); pvCtx.current = null;
+    if (pvTick.current) { clearInterval(pvTick.current); pvTick.current = null; }
     if (pvEl.current) pvEl.current.srcObject = null;
   }, []);
-  const startPreview = useCallback(async (v?: string, a?: string) => {
-    stopPreview(); setPvBusy(true); setPvErr("");
+  // Fill the camera and microphone lists, even when the camera could not start, so another camera can be picked.
+  const listDevices = useCallback(async () => {
     try {
-      const s = await withTimeout(navigator.mediaDevices.getUserMedia({
-        video: { ...(v ? { deviceId: { exact: v } } : {}), width: { ideal: 960 }, height: { ideal: 540 }, frameRate: { ideal: 24 } },
-        audio: a ? { deviceId: { exact: a } } : true,
-      }), 10000);
-      pvStream.current = s;
-      if (pvEl.current) pvEl.current.srcObject = s;
       const devs = await navigator.mediaDevices.enumerateDevices();
       setVDevs(devs.filter((d) => d.kind === "videoinput")); setADevs(devs.filter((d) => d.kind === "audioinput"));
-      setVId(s.getVideoTracks()[0]?.getSettings().deviceId || v || ""); setAId(s.getAudioTracks()[0]?.getSettings().deviceId || a || "");
+    } catch { /* ignore */ }
+  }, []);
+  const startPreview = useCallback(async (v?: string, a?: string) => {
+    stopPreview();
+    const seq = ++pvSeq.current; // answers from older attempts are ignored
+    setPvBusy(true); setPvErr(""); setPvWait("");
+    let perm = "unknown";
+    try { perm = (await navigator.permissions.query({ name: "camera" as PermissionName })).state; } catch { /* not supported */ }
+    if (seq !== pvSeq.current) return;
+    if (perm === "denied") { setPvErr(camError({ name: "NotAllowedError" })); setPvBusy(false); listDevices(); return; }
+    // While the browser is waiting for the person to click Allow, there is no time limit.
+    if (perm === "prompt") setPvWait("Your browser is asking to use the camera and microphone. Click Allow.");
+    const req = navigator.mediaDevices.getUserMedia({
+      video: { ...(v ? { deviceId: { exact: v } } : {}), width: { ideal: 960 }, height: { ideal: 540 }, frameRate: { ideal: 24 } },
+      audio: a ? { deviceId: { exact: a } } : true,
+    });
+    let gaveUp = false;
+    // A camera that answers late must be switched off, or it stays locked and every retry fails.
+    req.then((st) => { if (gaveUp || seq !== pvSeq.current) st.getTracks().forEach((t) => t.stop()); }, () => {});
+    try {
+      const st = await (perm === "prompt" ? req : withTimeout(req, 15000));
+      if (seq !== pvSeq.current) return;
+      pvStream.current = st;
+      if (pvEl.current) pvEl.current.srcObject = st;
+      await listDevices();
+      setVId(st.getVideoTracks()[0]?.getSettings().deviceId || v || ""); setAId(st.getAudioTracks()[0]?.getSettings().deviceId || a || "");
       const ctx = new AudioContext(); pvCtx.current = ctx;
-      const an = ctx.createAnalyser(); an.fftSize = 256; ctx.createMediaStreamSource(s).connect(an);
+      const an = ctx.createAnalyser(); an.fftSize = 256; ctx.createMediaStreamSource(st).connect(an);
       const buf = new Uint8Array(an.frequencyBinCount);
-      const tick = setInterval(() => { if (!pvCtx.current) { clearInterval(tick); return; } an.getByteFrequencyData(buf); setLevel(Math.min(1, buf.reduce((x, y) => x + y, 0) / buf.length / 60)); }, 100);
-    } catch (e) { setPvErr(camError(e)); }
-    setPvBusy(false);
-  }, [stopPreview]);
-  useEffect(() => { if (phase === "prejoin") startPreview(); return () => { if (phase === "prejoin") stopPreview(); }; }, [phase, startPreview, stopPreview]);
+      pvTick.current = setInterval(() => { an.getByteFrequencyData(buf); setLevel(Math.min(1, buf.reduce((x, y) => x + y, 0) / buf.length / 60)); }, 100);
+    } catch (e) {
+      gaveUp = true;
+      if (seq === pvSeq.current) { setPvErr(camError(e)); listDevices(); }
+    }
+    if (seq === pvSeq.current) { setPvBusy(false); setPvWait(""); }
+  }, [stopPreview, listDevices]);
+  useEffect(() => { if (phase === "prejoin") startPreview(); return () => { if (phase === "prejoin") { pvSeq.current++; stopPreview(); } }; }, [phase, startPreview, stopPreview]);
 
   async function goLive(withCamera: boolean) {
     const d = infoRef.current; if (!d) return;
@@ -596,7 +619,7 @@ export default function LiveRoom() {
           <p className="lv-hint">Using a professional camera? Switch on its USB webcam mode, or connect it through an HDMI capture card. It will appear in the camera list below.</p>
           <div className="lv-preview">
             <video ref={pvEl} autoPlay playsInline muted className="lv-video" style={{ objectFit: "cover", transform: "scaleX(-1)" }} />
-            {(pvBusy || pvErr) && <div className="lv-over">{pvBusy ? <div className="lv-spin" /> : <span>{pvErr}</span>}</div>}
+            {(pvBusy || pvErr) && <div className="lv-over">{pvBusy ? <div style={{ textAlign: "center" }}><div className="lv-spin" style={{ margin: "0 auto 12px" }} />{pvWait && <span>{pvWait}</span>}</div> : <span>{pvErr}</span>}</div>}
           </div>
           <div className="lv-meter" aria-label="Microphone level"><i style={{ width: `${Math.round(level * 100)}%` }} /></div>
           <div className="lv-row">

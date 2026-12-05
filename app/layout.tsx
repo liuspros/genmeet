@@ -4,7 +4,6 @@ import "./globals.css";
 import Nav from "@/components/Nav";
 import Pwa from "@/components/Pwa";
 import Splash from "@/components/Splash";
-import EdgeGlow from "@/components/EdgeGlow";
 import OfflineBanner from "@/components/OfflineBanner";
 import { MetaProvider } from "@/lib/meta";
 
@@ -18,6 +17,6 @@ export const viewport: Viewport = { themeColor: "#FFFFFF", width: "device-width"
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en"><body className={font.className}><MetaProvider>{children}<Nav /></MetaProvider><Pwa /><OfflineBanner /><Splash /><EdgeGlow /></body></html>
+    <html lang="en"><body className={font.className}><MetaProvider>{children}<Nav /></MetaProvider><Pwa /><OfflineBanner /><Splash /></body></html>
   );
 }

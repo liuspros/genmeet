@@ -1,6 +1,5 @@
 "use client";
 import { FormEvent, useEffect, useRef, useState } from "react";
-import { glow } from "@/lib/glow";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { addDoc, collection, onSnapshot, orderBy, query, serverTimestamp, where } from "firebase/firestore";
@@ -73,7 +72,7 @@ export default function Chat({ params }: { params: { code: string } }) {
       ))}
       <div ref={end} />
       <form className="composer" onSubmit={send}>
-        <input className="field" value={text} onFocus={() => glow.pulse()} onChange={(e) => setText(e.target.value)} placeholder="Message" aria-label="Message" />
+        <span className="gi"><input className="field" value={text} onChange={(e) => setText(e.target.value)} placeholder="Message" aria-label="Message" /></span>
         <button className="btn" aria-label="Send">↑</button>
       </form>
     </main>
