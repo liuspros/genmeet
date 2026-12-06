@@ -4,6 +4,7 @@ import "./globals.css";
 import Nav from "@/components/Nav";
 import Pwa from "@/components/Pwa";
 import Splash from "@/components/Splash";
+import LiveHost from "@/components/LiveHost";
 import OfflineBanner from "@/components/OfflineBanner";
 import { MetaProvider } from "@/lib/meta";
 
@@ -29,6 +30,6 @@ export const viewport: Viewport = { themeColor: "#FFFFFF", width: "device-width"
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en"><body className={font.className}><script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify({ "@context": "https://schema.org", "@type": "WebSite", name: "GenMeet", url: "https://thegenmeet.vercel.app/" }) }} /><MetaProvider>{children}<Nav /></MetaProvider><Pwa /><OfflineBanner /><Splash /></body></html>
+    <html lang="en"><body className={font.className}><script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify({ "@context": "https://schema.org", "@type": "WebSite", name: "GenMeet", url: "https://thegenmeet.vercel.app/" }) }} /><MetaProvider>{children}<Nav /></MetaProvider><Pwa /><OfflineBanner /><Splash /><LiveHost /></body></html>
   );
 }

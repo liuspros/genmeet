@@ -6,7 +6,29 @@ type Tool = "pen" | "hl" | "eraser" | "line" | "rect" | "ell" | "text" | "laser"
 type Hist = { t: "add"; p: number; o: WbObj } | { t: "del"; p: number; objs: WbObj[] } | { t: "clear"; p: number; objs: WbObj[] };
 const COLORS = ["#111111", "#2a5bff", "#e5484d", "#16a34a", "#f59e0b", "#8b5cf6"];
 const SIZES = [3, 6, 11];
-const TOOLS: [Tool, string][] = [["pen", "Pen"], ["hl", "Marker"], ["eraser", "Eraser"], ["line", "Line"], ["rect", "Box"], ["ell", "Circle"], ["text", "Text"], ["laser", "Laser"]];
+const I = {
+  pen: "M4 20l4-1 11-11-3-3L5 16zM14 6l3 3",
+  hl: "M9 12l4 4M6 19l1-4 8-8 3 3-8 8zM4 21h6",
+  eraser: "M8 20h11M5 15l8-8 6 6-5 5H9z",
+  line: "M5 19L19 5",
+  rect: "M5 6h14v12H5z",
+  ell: "M12 5a7 7 0 100 14 7 7 0 000-14z",
+  text: "M6 6h12M12 6v13M9 19h6",
+  laser: "M12 10a2 2 0 100 4 2 2 0 000-4zM12 3v3M12 18v3M3 12h3M18 12h3",
+  undo: "M9 14L4 9l5-5M4 9h10a6 6 0 010 12h-3",
+  redo: "M15 14l5-5-5-5M20 9H10a6 6 0 000 12h3",
+  trash: "M5 7h14M9 7V4h6v3M7 7l1 13h8l1-13",
+  more: "M5 12h.01M12 12h.01M19 12h.01",
+  prev: "M15 5l-7 7 7 7",
+  next: "M9 5l7 7-7 7",
+  plus: "M12 5v14M5 12h14",
+  save: "M12 4v11M7 11l5 5 5-5M5 20h14",
+  slide: "M4 4h16v12H4zM8 20h8M12 16v4",
+};
+const TOOLS: [Tool, string, string][] = [["pen", "Pen", I.pen], ["hl", "Marker", I.hl], ["eraser", "Eraser", I.eraser], ["line", "Line", I.line], ["rect", "Box", I.rect], ["ell", "Circle", I.ell], ["text", "Text", I.text], ["laser", "Laser pointer", I.laser]];
+function WIc({ d, sw = 2 }: { d: string; sw?: number }) {
+  return <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={sw} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={d} /></svg>;
+}
 const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
 
 // The whiteboard. The lecturer draws (mouse, touch, pen or drawing tablet); students only watch.
@@ -28,6 +50,8 @@ export default function Whiteboard({ store, page, editable, send, onPageChange, 
   const [, setTick] = useState(0);
   const [textAt, setTextAt] = useState<{ x: number; y: number } | null>(null);
   const [textVal, setTextVal] = useState("");
+  const [pop, setPop] = useState(false);
+  const [menu, setMenu] = useState(false);
   const undo = useRef<Hist[]>([]);
   const redo = useRef<Hist[]>([]);
   const cur = useRef<WbObj | null>(null);
@@ -211,26 +235,41 @@ export default function Whiteboard({ store, page, editable, send, onPageChange, 
       </div>
       </div>
       {editable && (
-        <div className="wb-tools" onClick={(e) => e.stopPropagation()}>
-          <div className="wb-group">{TOOLS.map(([t, label]) => <button key={t} className={`wb-t${tool === t ? " on" : ""}`} onClick={() => setTool(t)}>{label}</button>)}</div>
-          <div className="wb-group">
-            {COLORS.map((c) => <button key={c} aria-label={`Colour ${c}`} className={`wb-c${color === c ? " on" : ""}`} style={{ background: c }} onClick={() => setColor(c)} />)}
-            {SIZES.map((s, i) => <button key={s} aria-label={`Size ${i + 1}`} className={`wb-t sz${size === i ? " on" : ""}`} onClick={() => setSize(i)}><i style={{ width: 6 + i * 5, height: 6 + i * 5 }} /></button>)}
+        <>
+          <div className="wb-rail" onClick={(e) => e.stopPropagation()}>
+            {TOOLS.map(([k, label, d]) => (
+              <button key={k} className={`wb-i${tool === k ? " on" : ""}`} aria-label={label} title={label} onClick={() => { setTool(k); setPop(false); setMenu(false); }}><WIc d={d} /></button>
+            ))}
+            <span className="wb-sep" />
+            <button className={`wb-i${pop ? " on" : ""}`} aria-label="Colour and size" title="Colour and size" onClick={() => { setPop(!pop); setMenu(false); }}><span className="wb-sw" style={{ background: color }} /></button>
+            {pop && (
+              <div className="wb-pop">
+                <div className="wb-colors">{COLORS.map((c) => <button key={c} aria-label={`Colour ${c}`} className={`wb-c${color === c ? " on" : ""}`} style={{ background: c }} onClick={() => setColor(c)} />)}</div>
+                <div className="wb-sizes">{SIZES.map((s, i) => <button key={s} aria-label={`Size ${i + 1}`} className={`wb-i${size === i ? " on" : ""}`} onClick={() => setSize(i)}><i style={{ width: 6 + i * 6, height: 6 + i * 6 }} /></button>)}</div>
+              </div>
+            )}
           </div>
-          <div className="wb-group">
-            <button className="wb-t" onClick={doUndo}>Undo</button><button className="wb-t" onClick={doRedo}>Redo</button><button className="wb-t" onClick={clearPage}>Clear</button>
-          </div>
-          <div className="wb-group">
-            <button className="wb-t" disabled={page <= 0} onClick={() => onPageChange?.(page)}>‹</button>
+          <div className="wb-top" onClick={(e) => e.stopPropagation()}>
+            <button className="wb-i" aria-label="Undo" title="Undo" onClick={doUndo}><WIc d={I.undo} /></button>
+            <button className="wb-i" aria-label="Redo" title="Redo" onClick={doRedo}><WIc d={I.redo} /></button>
+            <span className="wb-sep v" />
+            <button className="wb-i" aria-label="Previous page" title="Previous page" disabled={page <= 0} onClick={() => onPageChange?.(page)}><WIc d={I.prev} /></button>
             <span className="wb-pg">{page + 1} / {total}</span>
-            <button className="wb-t" disabled={page + 1 >= total} onClick={() => onPageChange?.(page + 2)}>›</button>
-            <button className="wb-t" onClick={addPage}>+ Page</button>
+            <button className="wb-i" aria-label="Next page" title="Next page" disabled={page + 1 >= total} onClick={() => onPageChange?.(page + 2)}><WIc d={I.next} /></button>
+            <button className="wb-i" aria-label="New page" title="New page" onClick={addPage}><WIc d={I.plus} /></button>
+            <span className="wb-sep v" />
+            <div className="wb-more">
+              <button className={`wb-i${menu ? " on" : ""}`} aria-label="More" title="More" onClick={() => { setMenu(!menu); setPop(false); }}><WIc d={I.more} sw={3} /></button>
+              {menu && (
+                <div className="wb-menu">
+                  {slideBg && <button onClick={() => { emit({ t: "bg", p: page, bg: store.pages[page]?.bg === slideBg ? null : slideBg }); setMenu(false); }}><WIc d={I.slide} />{store.pages[page]?.bg === slideBg ? "Remove slide background" : "Use slide as background"}</button>}
+                  <button onClick={() => { savePng(); setMenu(false); }}><WIc d={I.save} />Save image</button>
+                  <button onClick={() => { setMenu(false); clearPage(); }}><WIc d={I.trash} />Clear this page</button>
+                </div>
+              )}
+            </div>
           </div>
-          <div className="wb-group">
-            {slideBg && <button className="wb-t" onClick={() => emit({ t: "bg", p: page, bg: store.pages[page]?.bg === slideBg ? null : slideBg })}>{store.pages[page]?.bg === slideBg ? "Remove slide" : "Slide as background"}</button>}
-            <button className="wb-t" onClick={savePng}>Save image</button>
-          </div>
-        </div>
+        </>
       )}
     </div>
   );
