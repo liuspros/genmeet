@@ -10,7 +10,7 @@ import { MeetIcon } from "@/components/Logos";
 import PushPrompt from "@/components/PushPrompt";
 import { countdown, hm, when } from "@/lib/time";
 
-type M = { id: string; classCode: string; title: string; start: number; end: number; link: string; mode?: string; status?: string; lecturerName?: string; sharedArtifacts?: { recordings?: { url: string }[]; transcripts?: { url: string }[] } };
+type M = { id: string; classCode: string; title: string; start: number; end: number; link: string; mode?: string; status?: string; lecturerName?: string; hostUid?: string; sharedArtifacts?: { recordings?: { url: string }[]; transcripts?: { url: string }[] } };
 const TABS = ["Live", "Upcoming", "Ended", "Cancelled"] as const;
 
 export default function Home() {
@@ -77,7 +77,7 @@ export default function Home() {
               <span className="sub">{m.lecturerName || m.classCode}{m.lecturerName ? ` · ${m.classCode}` : ""}</span>
               <span style={{ display: "flex", gap: 8, alignItems: "center" }}>
                 {lecturer && active !== "Cancelled" && m.end > now && <button className="mini out" onClick={() => cancel(m)}>Cancel</button>}
-                {joinable && m.mode === "live" ? <a className="btn join" href={`/live/${m.id}`}><MeetIcon size={18} />Join live</a>
+                {joinable && m.mode === "live" ? <a className="btn join" href={`/live/${m.id}`}><MeetIcon size={18} />{lecturer && m.hostUid === user?.uid ? "Resume live" : "Join live"}</a>
                   : joinable ? <a className="btn join" href={m.link} target="_blank" rel="noopener noreferrer"><MeetIcon size={18} />Join</a>
                   : <span className="timepill">{active === "Cancelled" ? "Cancelled" : isLive || m.end <= now ? "Ended" : hm(m.start)}</span>}
               </span>

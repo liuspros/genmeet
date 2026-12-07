@@ -26,6 +26,7 @@ const PATH: Record<string, string> = {
   full: "M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7",
   flip: "M4 8h13l-3-3M20 16H7l3 3",
   close: "M6 6l12 12M18 6L6 18",
+  more: "M5 12h.01M12 12h.01M19 12h.01",
   slides: "M4 4h16v12H4zM8 20h8M12 16v4M9 8h6M9 11h4",
   poll: "M5 20V10M12 20V4M19 20v-7",
   gear: "M12 15a3 3 0 100-6 3 3 0 000 6zM19 12a7 7 0 00-.1-1.2l2-1.6-2-3.4-2.4 1a7 7 0 00-2-1.2L14 3h-4l-.5 2.6a7 7 0 00-2 1.2l-2.4-1-2 3.4 2 1.6a7 7 0 000 2.4l-2 1.6 2 3.4 2.4-1a7 7 0 002 1.2L10 21h4l.5-2.6a7 7 0 002-1.2l2.4 1 2-3.4-2-1.6c.1-.4.1-.8.1-1.2z",
@@ -35,7 +36,7 @@ const PATH: Record<string, string> = {
   next: "M9 5l7 7-7 7",
 };
 function Ic({ n }: { n: string }) {
-  return <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={PATH[n]} /></svg>;
+  return <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={n === "more" ? 4 : 2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={PATH[n]} /></svg>;
 }
 function Btn({ icon, label, on, off, danger, onClick, disabled, badge }: { icon: string; label: string; on?: boolean; off?: boolean; danger?: boolean; onClick: () => void; disabled?: boolean; badge?: number }) {
   return (
@@ -43,6 +44,20 @@ function Btn({ icon, label, on, off, danger, onClick, disabled, badge }: { icon:
       <Ic n={icon} />{!!badge && <b className="lv-badge">{badge}</b>}
     </button>
   );
+}
+// A long title slides slowly back and forth, with soft faded edges (like WhatsApp). A short title just sits there.
+function Marquee({ text }: { text: string }) {
+  const box = useRef<HTMLDivElement>(null);
+  const inner = useRef<HTMLSpanElement>(null);
+  const [shift, setShift] = useState(0);
+  useEffect(() => {
+    const measure = () => { const b = box.current, i = inner.current; if (b && i) setShift(Math.max(0, i.scrollWidth - b.clientWidth)); };
+    measure();
+    const ro = new ResizeObserver(measure); if (box.current) ro.observe(box.current);
+    return () => ro.disconnect();
+  }, [text]);
+  const style = shift ? ({ "--shift": `-${shift + 8}px`, "--dur": `${Math.max(6, Math.round((shift + 8) / 16))}s` } as React.CSSProperties) : undefined;
+  return <div ref={box} className={`lv-marq${shift ? " go" : ""}`}><span ref={inner} style={style}>{text}</span></div>;
 }
 const initials = (n: string) => n.split(/\s+/).filter(Boolean).slice(0, 2).map((s) => s[0]?.toUpperCase()).join("") || "?";
 const mmss = (ms: number) => { const s = Math.max(0, Math.floor(ms / 1000)); const h = Math.floor(s / 3600); const m = Math.floor((s % 3600) / 60); const x = s % 60; return `${h ? h + ":" + String(m).padStart(2, "0") : m}:${String(x).padStart(2, "0")}`; };
@@ -101,7 +116,7 @@ function ZoomPan({ children, enabled }: { children: ReactNode; enabled: boolean 
   );
 }
 
-type Meta = { cam?: "webcam" | "phone" | "off"; slide?: { id: string; n: number; t: number } | null; board?: { n: number; t: number } | null; q?: "std" | "hd" };
+type Meta = { cam?: "webcam" | "phone" | "off"; slide?: { id: string; n: number; t: number } | null; board?: { n: number; t: number } | null; q?: "std" | "hd"; mirror?: boolean };
 type Q = "auto" | "data" | "standard" | "hd" | "audio";
 type Poll = { id: string; q: string; options: string[]; status: "open" | "closed"; counts?: number[] };
 const parseMeta = (p?: Participant): Meta => { try { return p?.metadata ? (JSON.parse(p.metadata) as Meta) : {}; } catch { return {}; } };
@@ -120,7 +135,7 @@ async function loadPdfJs(): Promise<PdfLib> {
 }
 const slideUrl = (id: string, n: number) => `/api/live/slide/${id}/${n}`;
 
-type Info = { url: string; token: string; role: string; hostUid: string; title: string; hostName: string; startedAt: number; locked?: boolean };
+type Info = { url: string; token: string; role: string; hostUid: string; title: string; hostName: string; startedAt: number; locked?: boolean; resumed?: boolean; quality?: "std" | "hd" };
 const camError = (e: unknown) => {
   const n = (e as { name?: string })?.name || "";
   if (n === "NotAllowedError" || n === "SecurityError") return "Camera or mic is blocked. Click the lock icon in the address bar, allow both, then try again.";
@@ -208,6 +223,8 @@ function LiveRoom({ id }: { id: string }) {
   const [quality, setQuality] = useState<Q>("auto");
   const qualityRef = useRef<Q>("auto");
   const [qOpen, setQOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [vw, setVw] = useState(1200);
   const applyQ = useRef<() => void>(() => {});
   // picture in picture: one hidden video element feeds the floating window, so it survives the class switching between full and small
   const pipEl = useRef<HTMLVideoElement>(null);
@@ -228,6 +245,7 @@ function LiveRoom({ id }: { id: string }) {
     else if (phase !== "live") liveStore.close();
   }, [full, phase, id, router]);
   useEffect(() => { const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, []);
+  useEffect(() => { const f = () => setVw(window.innerWidth); f(); window.addEventListener("resize", f); return () => window.removeEventListener("resize", f); }, []);
   useEffect(() => { try { const q = localStorage.getItem("gm_quality") as Q | null; if (q && ["auto", "data", "standard", "hd", "audio"].includes(q)) { setQuality(q); qualityRef.current = q; } } catch { /* storage can be blocked */ } }, []);
 
   // ---- connect to the room (once) ----
@@ -291,12 +309,12 @@ function LiveRoom({ id }: { id: string }) {
       catch (e) { setCamMode("off"); setNote(camError(e)); }
     }
     setLocked(!!d.locked);
-    if (isHost) { metaRef.current = { cam: "webcam", slide: null, q: hd ? "hd" : "std" }; room.localParticipant.setMetadata(JSON.stringify(metaRef.current)).catch(() => {}); }
+    if (isHost) { metaRef.current = { cam: "webcam", slide: null, q: hd ? "hd" : "std", mirror: true }; room.localParticipant.setMetadata(JSON.stringify(metaRef.current)).catch(() => {}); }
     // Show the current poll to someone who joins after it started.
     api("/api/live/poll", userRef.current, { action: "get", meetingId: id }).then((r) => {
       if (r.poll) { setPoll(r.poll as Poll); setMyVote(typeof r.myVote === "number" ? r.myVote : null); if (!isHost && r.poll.status === "open" && typeof r.myVote !== "number") setPollUi(true); if (isHost && r.poll.counts) setTally(r.poll.counts as number[]); }
     }).catch(() => {});
-    setLiveAt(isHost ? Date.now() : d.startedAt);
+    setLiveAt(isHost && !d.resumed ? Date.now() : d.startedAt); // coming back to a class that is already live keeps the same clock
     setPhase("live");
     applyQ.current();
     bump();
@@ -311,7 +329,7 @@ function LiveRoom({ id }: { id: string }) {
         const d = (await api("/api/live/token", userRef.current, { meetingId: id })) as Info;
         if (dead) return;
         infoRef.current = d; setInfo(d);
-        if (d.role === "host") setPhase("prejoin");
+        if (d.role === "host") { if (d.resumed && d.quality) setCeiling(d.quality); setPhase("prejoin"); }
         else await connect(d);
       } catch (x) { if (!dead) { setErr(x instanceof Error ? x.message : "Could not join."); setPhase("ended"); } }
     })();
@@ -375,9 +393,9 @@ function LiveRoom({ id }: { id: string }) {
     await new Promise((r) => setTimeout(r, 350)); // let the camera be released before publishing
     try {
       if (!withCamera) setCamMode("off");
-      await connect(d, { v: vId || undefined, a: aId || undefined, q: ceiling });
+      await connect(d, { v: vId || undefined, a: aId || undefined, q: d.resumed ? d.quality : ceiling });
       if (!withCamera) await roomRef.current?.localParticipant.setCameraEnabled(false);
-      api("/api/live/ring", userRef.current, { meetingId: id, quality: ceiling }).catch(() => {}); // students' phones ring now
+      api("/api/live/ring", userRef.current, { meetingId: id, quality: d.resumed ? d.quality : ceiling }).catch(() => {}); // students' phones ring now
     } catch (x) { setErr(x instanceof Error ? x.message : "Could not go live."); setGoing(false); setPhase("prejoin"); }
   }
 
@@ -401,6 +419,7 @@ function LiveRoom({ id }: { id: string }) {
   }
   if (!host && quality === "audio") { screen = undefined; cam = undefined; }
   const hdAllowed = meta.q === "hd";
+  const mirror = meta.mirror === true; // the camera picture is flipped like a mirror (never the screen, slides or board)
   const slide = meta.slide || null;
   const board = meta.board || null;
   const slideN = slide ? (host ? slide.n : (slideLocal ?? slide.n)) : 0;
@@ -524,6 +543,7 @@ function LiveRoom({ id }: { id: string }) {
     if (sharing) await toggleShare();
     await publishMeta({ board: { n: 1, t: store.pages.length } });
   }
+  const toggleMirror = () => publishMeta({ mirror: !metaRef.current.mirror });
   async function toggleMic() { const n = !mic; setMic(n); await roomRef.current?.localParticipant.setMicrophoneEnabled(n); }
   async function studentMic() {
     try { await roomRef.current?.localParticipant.setMicrophoneEnabled(!micOn); bump(); }
@@ -690,7 +710,7 @@ function LiveRoom({ id }: { id: string }) {
       <div className="lv-mini" onClick={() => router.push(`/live/${id}`)} role="button" aria-label="Open the class">
         {board ? <Whiteboard store={store} page={Math.max(0, board.n - 1)} editable={false} />
           : slide ? <img className="lv-video lv-slide" src={slideUrl(slide.id, slideN)} alt="" draggable={false} />
-          : main ? <TrackView key={main.sid || "mini"} track={main} fit="cover" mirror={host && camMode === "webcam"} />
+          : main ? <TrackView key={main.sid || "mini"} track={main} fit="cover" mirror={mirror && !screen} />
           : <div className="lv-mini-tile"><div className="lv-avatar sm">{initials(info?.hostName || "L")}</div></div>}
         <span className="lv-mini-live"><i />LIVE</span>
         {needVoteMini && <span className="lv-dot mini" />}
@@ -711,10 +731,10 @@ function LiveRoom({ id }: { id: string }) {
     return (
       <div className="lv">
         <div className="lv-pre">
-          <h1>Ready to go live?</h1>
-          <p className="lv-sub">{info?.title}. Students are not rung until you press Go live.</p>
-          <div className="lv-seg"><button className={ceiling === "std" ? "on" : ""} onClick={() => setCeiling("std")}>Standard quality</button><button className={ceiling === "hd" ? "on" : ""} onClick={() => setCeiling("hd")}>HD quality</button></div>
-          <p className="lv-hint">HD needs a stronger internet upload on your side. Students can still choose a smaller picture.</p>
+          <h1>{info?.resumed ? "Resume your class?" : "Ready to go live?"}</h1>
+          <p className="lv-sub">{info?.resumed ? `${info?.title}. This class is already live and the class timer keeps running. Students who are still in it will see you again.` : `${info?.title}. Students are not rung until you press Go live.`}</p>
+          {!info?.resumed && <div className="lv-seg"><button className={ceiling === "std" ? "on" : ""} onClick={() => setCeiling("std")}>Standard quality</button><button className={ceiling === "hd" ? "on" : ""} onClick={() => setCeiling("hd")}>HD quality</button></div>}
+          {!info?.resumed && <p className="lv-hint">HD needs a stronger internet upload on your side. Students can still choose a smaller picture.</p>}
           <p className="lv-hint">Using a professional camera? Switch on its USB webcam mode, or connect it through an HDMI capture card. It will appear in the camera list below.</p>
           <div className="lv-preview">
             <video ref={pvEl} autoPlay playsInline muted className="lv-video" style={{ objectFit: "cover", transform: "scaleX(-1)" }} />
@@ -727,7 +747,7 @@ function LiveRoom({ id }: { id: string }) {
           </div>
           {err && <div className="lv-err">{err}</div>}
           <div className="lv-row">
-            <button className="lv-pill primary" disabled={going || pvBusy || !!pvErr} onClick={() => goLive(true)}>{going ? "Going live…" : "Go live"}</button>
+            <button className="lv-pill primary" disabled={going || pvBusy || !!pvErr} onClick={() => goLive(true)}>{going ? (info?.resumed ? "Resuming…" : "Going live…") : (info?.resumed ? "Resume class" : "Go live")}</button>
             {pvErr && <button className="lv-pill" disabled={going} onClick={() => startPreview(vId, aId)}>Try again</button>}
             {pvErr && <button className="lv-pill" disabled={going} onClick={() => goLive(false)}>Go live without camera</button>}
             <button className="lv-pill ghost" disabled={going} onClick={exit}>Cancel</button>
@@ -743,6 +763,32 @@ function LiveRoom({ id }: { id: string }) {
   const showPollFab = !host && !!poll && !pollUi;
   const needsVote = !host && openPoll && myVote === null;
   const slideImg = slide ? slideUrl(slide.id, slideN) : "";
+  type Act = { key: string; icon: string; label: string; on?: boolean; off?: boolean; badge?: number; run: () => void };
+  const pipAct: Act[] = pipSupported ? [{ key: "pip", icon: "pip", label: pipOn ? "Close picture in picture" : "Picture in picture", on: pipOn, run: togglePip }] : [];
+  const acts: Act[] = host ? [
+    { key: "mic", icon: mic ? "mic" : "micOff", label: mic ? "Mute" : "Unmute", off: !mic, run: toggleMic },
+    { key: "cam", icon: camMode === "off" ? "camOff" : "cam", label: camMode === "off" ? "Camera on" : "Camera off", off: camMode === "off", run: () => switchCam(camMode === "off" ? "webcam" : "off") },
+    { key: "share", icon: "screen", label: sharing ? "Stop sharing" : "Share screen", on: sharing, run: toggleShare },
+    { key: "slides", icon: "slides", label: "Slides", on: !!slide, run: () => setSlidesUi(true) },
+    { key: "board", icon: "board", label: "Whiteboard", on: !!board, run: toggleBoard },
+    { key: "poll", icon: "poll", label: "Poll", on: openPoll, run: () => setPollUi(!pollUi) },
+    { key: "people", icon: "users", label: "People", on: panel, badge: Object.keys(hands).length || undefined, run: () => setPanel(!panel) },
+    ...pipAct,
+    { key: "gear", icon: "gear", label: "Camera and class settings", on: settings, run: openSettings },
+  ] : [
+    ...(canSpeak ? [{ key: "speak", icon: micOn ? "mic" : "micOff", label: micOn ? "Mute yourself" : "Speak", on: micOn, run: studentMic }] : []),
+    { key: "hand", icon: "hand", label: handUp ? "Lower hand" : "Raise hand", on: handUp, run: toggleHand },
+    { key: "quality", icon: "quality", label: "Video quality", on: qOpen, run: () => setQOpen(!qOpen) },
+    ...(!slide ? [{ key: "fit", icon: "fit", label: coverMain ? "Fit to screen" : "Fill screen", run: () => setFitCover(!coverMain) }] : []),
+    ...pipAct,
+    { key: "full", icon: "full", label: "Full screen", run: fullscreen },
+  ];
+  // How many buttons fit beside the end button. The rest go behind the three-dot button, so nothing needs scrolling.
+  const per = vw <= 640 ? 52 : 62;
+  const cap = Math.max(2, Math.floor((vw - 28 - 64 - 10 - 16) / per));
+  const fits = acts.length <= cap;
+  const shown = fits ? acts : acts.slice(0, Math.max(1, cap - 1));
+  const rest = fits ? [] : acts.slice(Math.max(1, cap - 1));
   return (
     <div className="lv" onMouseMove={wake} onTouchStart={wake} onClick={() => { if (!host) wake(); }}>
       <div className="lv-stage">
@@ -756,20 +802,20 @@ function LiveRoom({ id }: { id: string }) {
         ) : main ? (
           screen
             ? <ZoomPan enabled={!host}><TrackView key={main.sid || "main"} track={main} fit={coverMain ? "cover" : "contain"} /></ZoomPan>
-            : <TrackView key={main.sid || "main"} track={main} fit={coverMain ? "cover" : "contain"} mirror={host && camMode === "webcam"} />
+            : <TrackView key={main.sid || "main"} track={main} fit={coverMain ? "cover" : "contain"} mirror={mirror} />
         ) : (
           <div className="lv-tile">
             <div className="lv-avatar">{initials(info?.hostName || "L")}</div>
             <p>{host ? (camMode === "phone" ? "Waiting for your phone camera…" : "Your camera is off") : quality === "audio" ? "Audio only. Video is off." : hostHere ? `${info?.hostName} has the camera off` : "Waiting for the lecturer…"}</p>
           </div>
         )}
-        {(screen || slide || board) && cam && <div className="lv-pip"><TrackView key={cam.sid || "pip"} track={cam} fit="cover" mirror={host && camMode === "webcam"} /></div>}
+        {(screen || slide || board) && cam && <div className="lv-pip"><TrackView key={cam.sid || "pip"} track={cam} fit="cover" mirror={mirror} /></div>}
       </div>
 
       <div className={`lv-top${ui ? "" : " hide"}`}>
         <button className="lv-back" aria-label="Back to GenMeet. The class keeps playing in a small window." title="Back (the class keeps playing)" onClick={() => router.push("/")}><Ic n="back" /></button>
         <span className="lv-live"><i />LIVE</span>
-        <b className="lv-title">{info?.title}</b>
+        <div className="lv-title-wrap"><Marquee text={info?.title || ""} /></div>
         <span className="lv-chip">{mmss(now - liveAt)}</span>
         <span className="lv-chip" title="Connection"><span className={`lv-q q-${netQ}`}><i /><i /><i /></span></span>
         {host && <span className="lv-chip">{people.length} watching</span>}
@@ -805,27 +851,20 @@ function LiveRoom({ id }: { id: string }) {
       {showPollFab && <button className="lv-fab" onClick={(e) => { e.stopPropagation(); setPollUi(true); }} aria-label="Open poll"><Ic n="poll" />{needsVote ? "Vote" : "Poll"}{needsVote && <i className="lv-dot" />}</button>}
 
       <div className={`lv-bar${ui || host ? "" : " hide"}`} onClick={(e) => e.stopPropagation()}>
-        {host ? (<>
-          <Btn icon={mic ? "mic" : "micOff"} label={mic ? "Mute" : "Unmute"} off={!mic} onClick={toggleMic} />
-          <Btn icon={camMode === "off" ? "camOff" : "cam"} label={camMode === "off" ? "Camera on" : "Camera off"} off={camMode === "off"} onClick={() => switchCam(camMode === "off" ? "webcam" : "off")} />
-          <Btn icon="screen" label={sharing ? "Stop sharing" : "Share screen"} on={sharing} onClick={toggleShare} />
-          <Btn icon="slides" label="Slides" on={!!slide} onClick={() => setSlidesUi(true)} />
-          <Btn icon="board" label="Whiteboard" on={!!board} onClick={toggleBoard} />
-          <Btn icon="poll" label="Poll" on={openPoll} onClick={() => setPollUi(!pollUi)} />
-          <Btn icon="users" label="People" on={panel} badge={Object.keys(hands).length || undefined} onClick={() => setPanel(!panel)} />
-          {pipSupported && <Btn icon="pip" label={pipOn ? "Close picture in picture" : "Picture in picture"} on={pipOn} onClick={togglePip} />}
-          <Btn icon="gear" label="Camera and class settings" on={settings} onClick={openSettings} />
-          <Btn icon="end" label="End class" danger onClick={() => setConfirmEnd(true)} />
-        </>) : (<>
-          {canSpeak && <Btn icon={micOn ? "mic" : "micOff"} label={micOn ? "Mute yourself" : "Speak"} on={micOn} onClick={studentMic} />}
-          <Btn icon="hand" label={handUp ? "Lower hand" : "Raise hand"} on={handUp} onClick={toggleHand} />
-          {!slide && <Btn icon="fit" label={coverMain ? "Fit to screen" : "Fill screen"} onClick={() => setFitCover(!coverMain)} />}
-          <Btn icon="quality" label="Video quality" on={qOpen} onClick={() => setQOpen(!qOpen)} />
-          {pipSupported && <Btn icon="pip" label={pipOn ? "Close picture in picture" : "Picture in picture"} on={pipOn} onClick={togglePip} />}
-          <Btn icon="full" label="Full screen" onClick={fullscreen} />
-          <Btn icon="end" label="Leave" danger onClick={() => leave(false)} />
-        </>)}
+        {shown.map((a) => <Btn key={a.key} icon={a.icon} label={a.label} on={a.on} off={a.off} badge={a.badge} onClick={a.run} />)}
+        {rest.length > 0 && <Btn icon="more" label="More" on={moreOpen} badge={rest.reduce((n, a) => n + (a.badge || 0), 0) || undefined} onClick={() => setMoreOpen(!moreOpen)} />}
+        {host ? <Btn icon="end" label="End class" danger onClick={() => setConfirmEnd(true)} /> : <Btn icon="end" label="Leave" danger onClick={() => leave(false)} />}
       </div>
+
+      {moreOpen && rest.length > 0 && (
+        <div className="lv-morepop" onClick={(e) => e.stopPropagation()}>
+          {rest.map((a) => (
+            <button key={a.key} className={`lv-morerow${a.on ? " on" : ""}`} onClick={() => { setMoreOpen(false); a.run(); }}>
+              <Ic n={a.icon} /><span>{a.label}</span>{!!a.badge && <b className="lv-badge inline">{a.badge}</b>}
+            </button>
+          ))}
+        </div>
+      )}
 
       {!host && qOpen && (
         <aside className="lv-pop" onClick={(e) => e.stopPropagation()}>
@@ -852,6 +891,8 @@ function LiveRoom({ id }: { id: string }) {
           <p className="lv-note">Using a DSLR, mirrorless camera or camcorder? Switch on its USB webcam mode, or connect it through an HDMI capture card. It then appears in this list.</p>
           <small>Microphone</small>
           <select className="lv-sel full" onChange={(e) => pickDevice("audioinput", e.target.value)}>{micList.length ? micList.map((d) => <option key={d.deviceId} value={d.deviceId}>{d.label || "Microphone"}</option>) : <option>No microphones found</option>}</select>
+          <button className="lv-pill full" onClick={toggleMirror}>{mirror ? "Mirror camera: on" : "Mirror camera: off"}</button>
+          <p className="lv-note">On: you and the students see the same flipped picture, like a mirror. Turn it off if you hold up writing to the camera.</p>
           <button className="lv-pill full" onClick={restartCamera}>Restart camera</button>
           <button className="lv-pill full" onClick={() => control(locked ? "unlock" : "lock", undefined, locked ? "Class unlocked. Students can join." : "Class locked. No new students can join.")}>{locked ? "Unlock class" : "Lock class"}</button>
         </aside>

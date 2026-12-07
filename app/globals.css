@@ -150,7 +150,6 @@ p{margin:0;color:var(--mute)}
 .lv-chip.warn{background:#fbbf2433;color:#fbbf24}
 .lv-in{width:100%;background:#26262c;border:1px solid #ffffff1f;border-radius:14px;color:#fff;font:inherit;font-size:15px;padding:12px 14px;margin-bottom:8px}
 .lv-dialog.left{text-align:left;max-height:88vh;overflow:auto}.lv-pollbox{margin-bottom:10px}
-.lv-bar{overflow-x:auto}
 .lv-hint{margin:0;color:#8e8e99;font-size:13px}
 
 /* Whiteboard */
@@ -205,3 +204,20 @@ html{color-scheme:dark}
 *{scrollbar-width:thin;scrollbar-color:#3a3a43 transparent}
 *::-webkit-scrollbar{width:8px;height:8px}*::-webkit-scrollbar-thumb{background:#3a3a43;border-radius:8px}*::-webkit-scrollbar-track{background:transparent}
 .lv-bar{scrollbar-width:none}.lv-bar::-webkit-scrollbar{display:none}
+
+/* Title under the top row, sliding when it is long */
+.lv-top{flex-wrap:wrap;row-gap:8px}
+.lv-title-wrap{order:10;flex-basis:100%;min-width:0}
+@media (min-width:760px){.lv-title-wrap{order:0;flex:1 1 0}}
+.lv-marq{overflow:hidden;font-size:15px;font-weight:600;white-space:nowrap}
+.lv-marq span{display:inline-block}
+.lv-marq.go{-webkit-mask-image:linear-gradient(90deg,transparent 0,#000 22px,#000 calc(100% - 22px),transparent 100%);mask-image:linear-gradient(90deg,transparent 0,#000 22px,#000 calc(100% - 22px),transparent 100%)}
+.lv-marq.go span{padding:0 14px;animation:lvmq var(--dur,10s) ease-in-out infinite alternate}
+@keyframes lvmq{0%,12%{transform:translateX(0)}88%,100%{transform:translateX(var(--shift))}}
+@media (prefers-reduced-motion:reduce){.lv-marq.go span{animation:none}}
+
+/* Three-dot menu for the actions that do not fit in the bottom bar */
+.lv-morepop{position:absolute;left:50%;bottom:calc(96px + env(safe-area-inset-bottom));transform:translateX(-50%);min-width:230px;max-width:calc(100vw - 24px);background:#16161af5;border:1px solid #ffffff1f;border-radius:18px;padding:6px;z-index:6;box-shadow:0 12px 34px #000b;animation:lvup .2s ease-out}
+.lv-morerow{display:flex;align-items:center;gap:14px;width:100%;border:0;background:transparent;color:#fff;font:inherit;font-size:15px;padding:12px 14px;border-radius:12px;cursor:pointer;text-align:left}
+.lv-morerow:hover{background:#2e2e35}.lv-morerow.on{background:#fff;color:#111}.lv-morerow svg{flex:none}
+.lv-badge.inline{position:static;margin-left:auto}
